@@ -98,6 +98,7 @@ Spotify Web API + GDPR Export ──► acetate (CLI + APScheduler)
 ### 1. Prerequisites
 
 - **Python 3.12+** and [`uv`](https://docs.astral.sh/uv/)
+- **[Rust](https://rustup.rs/)** — only to rank outside-library candidates (`acetate candidates rerank`) outside Docker
 - A **Spotify account** (to register your own personal Spotify Developer app)
 - Optional: a free [Last.fm API key](https://www.last.fm/api/account/create) (genre tags & co-listening similarity) and an [OpenRouter API key](https://openrouter.ai/) (Chat agent)
 
@@ -224,6 +225,8 @@ uv sync --frozen
 uv run python -c "import duckdb; duckdb.connect(':memory:').execute('INSTALL sqlite')"
 uv run ruff check .
 uv run ruff format --check .
+(cd reranker-rust && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
+cargo build --release --locked --manifest-path reranker-rust/Cargo.toml
 ACETATE_DB="$(mktemp -d)/acetate.db" uv run pytest -q
 uv build
 ```
@@ -255,5 +258,6 @@ uv run scripts/capture_showcase.py
 - [`ROADMAP.md`](ROADMAP.md) — shipped capabilities, planned work, and Spotify API constraints.
 - [`docs/embedding-landscape.md`](docs/embedding-landscape.md) — field guide to music audio models, datasets, and retrieval tradeoffs.
 - [`docs/workflows.md`](docs/workflows.md) — generated capability registry shared between the web UI and chat agent.
+- [`reranker-rust/README.md`](reranker-rust/README.md) — the Rust recommendation reranker: how to build it and run it on its own.
 - [`DEPLOY.md`](DEPLOY.md) — self-hosted Docker Compose guide.
 - [`LICENSE`](LICENSE) — MIT License.
