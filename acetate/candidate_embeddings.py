@@ -69,7 +69,7 @@ def rerank(
     """
     conn.commit()  # an open write here would lock the reranker out
     path = next(row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main")
-    command = [_rerank_binary(), "run", "--db", path, "--top-k", str(max(1, top_k))]
+    command = [_rerank_binary(), "run", "--db", path, "--top-k", str(top_k)]
     if force:
         command.append("--full")
     result = subprocess.run(command, capture_output=True, text=True)

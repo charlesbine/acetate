@@ -36,7 +36,10 @@ jobs:
 
       - name: Reranker (fmt, clippy, test, build)
         working-directory: reranker-rust
+        env:
+          RUSTUP_TOOLCHAIN: "1.93" # same as the Dockerfile
         run: |
+          rustup toolchain install 1.93 --profile minimal --component clippy,rustfmt
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked

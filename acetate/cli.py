@@ -1127,7 +1127,7 @@ def candidates_repair_preview_403s(
 @candidates_app.command("embed")
 def candidates_embed(
     batch: int = typer.Option(25, help="Maximum candidate clips per model worker."),
-    top_k: int = typer.Option(10, help="Library neighbors averaged for content reranking."),
+    top_k: int = typer.Option(10, min=1, help="Library neighbors averaged for content reranking."),
 ) -> None:
     """Embed candidate previews with EffNet/CLAP, then rerank against the library."""
     import subprocess
@@ -1166,7 +1166,7 @@ def candidates_embed(
 
 @candidates_app.command("rerank")
 def candidates_rerank(
-    top_k: int = typer.Option(10, help="Library neighbors averaged per embedding space."),
+    top_k: int = typer.Option(10, min=1, help="Library neighbors averaged per embedding space."),
     full: bool = typer.Option(False, "--full", help="Force a complete rebuild."),
 ) -> None:
     """Refresh changed content scores and exact-ISRC duplicate exclusions."""

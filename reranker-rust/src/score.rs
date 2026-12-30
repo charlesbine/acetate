@@ -34,7 +34,12 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     let (a_body, a_tail) = a.split_at(a.len() - a.len() % LANES);
     let (b_body, b_tail) = b.split_at(a_body.len());
     let mut lanes = [0.0f32; LANES];
-    for (x, y) in a_body.chunks_exact(LANES).zip(b_body.chunks_exact(LANES)) {
+    for (x, y) in a_body
+        .as_chunks::<LANES>()
+        .0
+        .iter()
+        .zip(b_body.as_chunks::<LANES>().0)
+    {
         for i in 0..LANES {
             lanes[i] += x[i] * y[i];
         }
@@ -51,8 +56,10 @@ pub fn unit_vector(key: &str, blob: &[u8]) -> Result<Vec<f32>> {
         blob.len()
     );
     let mut vector: Vec<f32> = blob
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .as_chunks()
+        .0
+        .iter()
+        .map(|bytes| f32::from_le_bytes(*bytes))
         .collect();
     let norm = dot(&vector, &vector).sqrt() + 1e-9;
     vector.iter_mut().for_each(|x| *x /= norm);
