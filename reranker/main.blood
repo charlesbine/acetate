@@ -1,0 +1,52 @@
+/// `acetate-rerank`: score outside-library candidates against the library.
+namespace rerank
+
+/// Rerank acetate's embedded recommendation candidates.
+@derive(cli.Command)
+@cli.Command(name: "acetate-rerank")
+priv enum Cli {
+    @cli.Command(help: "Rescore changed candidates and exclude exact-ISRC duplicates")
+    Run {
+        @cli.Command(help: "acetate SQLite database", env: "ACETATE_DB", default: "data/acetate.db", value_name: "FILE")
+        db: str,
+        @cli.Command(help: "Library neighbors averaged per embedding space", default: "10", value_name: "N")
+        top_k: u64,
+        @cli.Command(help: "Force a complete rebuild")
+        full: bool,
+    },
+    @cli.Command(help: "Print the best candidates as tab-separated values")
+    Ranked {
+        @cli.Command(help: "acetate SQLite database", env: "ACETATE_DB", default: "data/acetate.db", value_name: "FILE")
+        db: str,
+        @cli.Command(help: "How many candidates to print", default: "25", value_name: "N")
+        limit: u64,
+    },
+}
+
+priv fn execute(command: Cli) -> str needs { Sqlite, std.sys.Clock } fails { Failure } {
+    match command {
+        .Run { db, top_k, full } => {
+            let done = rerank_file(db, top_k, full)?
+            "ranked ${done.ranked}, duplicates ${done.duplicates}\n"
+        }
+        .Ranked { db, limit } => ranked_table(db, limit)?
+    }
+}
+
+priv fn complain(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("acetate-rerank: $message")
+    1
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Sqlite } {
+        let command = try { cli.try_parse_env_as<Cli>("acetate-rerank", "0.1.0")? } catch { u => return cli.report(u) }
+        try {
+            std.sys.Stdio.write_out(execute(command)?)?
+            0u8
+        } catch {
+            Failure { message } => complain(message),
+            std.sys.IoError { .. } => complain("could not write the output"),
+        }
+    }
+}

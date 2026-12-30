@@ -1,0 +1,10 @@
+/// Standalone port of `acetate candidates rerank` (acetate/candidate_embeddings.py).
+Package {
+    name: "rerank"
+    version: "0.1.0"
+    entry: "rerank.main"
+    ffi: Ffi {
+        symbols: ["sqlite3_*", "memcpy", "strlen"]
+        common: Link { libs: ["sqlite3"] }
+    }
+}

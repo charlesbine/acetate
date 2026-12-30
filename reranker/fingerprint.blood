@@ -1,0 +1,46 @@
+/// Fingerprints byte-identical to candidate_embeddings.py, so either implementation can
+/// continue the other's incremental state.
+namespace rerank
+
+pub const EFFNET: str = "discogs-effnet"
+pub const STYLE: str = "discogs400"
+pub const CLAP: str = "clap-music"
+/// Must match RERANK_ALGORITHM_VERSION in candidate_embeddings.py.
+pub const ALGORITHM_VERSION: u64 = 2
+
+/// SHA-256 of each part followed by a NUL, in lowercase hex.
+pub fn hash_parts(parts: Vec<str>) -> str {
+    let h = std.crypto.Sha256.new()
+    for part in parts {
+        h.update(part)
+        h.update([0u8])
+    }
+    let out = std.bytes.Bytes.new()
+    for b in h.finish() { out.push_hex(b.to_u64(), 2, .Lower) }
+    out.to_str() ?? ""
+}
+
+/// Python's `float.hex()` for finite values.
+pub fn float_hex(x: f64) -> str {
+    let bits = std.f64.to_bits(x)
+    let sign = if bits >> 63 == 1 { "-" } else { "" }
+    let exponent = (bits >> 52) & 0x7ff
+    let mantissa = bits & 0xf_ffff_ffff_ffff
+    if exponent == 0 && mantissa == 0 { return "${sign}0x0.0p+0" }
+    let lead = if exponent == 0 { "0" } else { "1" }
+    let power: i64 = if exponent == 0 { -1022 } else { exponent.to_i64() - 1023 }
+    let plus = if power >= 0 { "+" } else { "" }
+    "${sign}0x$lead.${std.text.fmt_hex_u64(mantissa, 13)}p$plus$power"
+}
+
+pub fn scoring_fingerprint(top_k: u64) -> str {
+    hash_parts([
+        "$ALGORITHM_VERSION", "$top_k", EFFNET.clone(), STYLE.clone(), CLAP.clone(),
+        float_hex(PROVENANCE_WEIGHT), float_hex(EFFNET_WEIGHT), float_hex(CLAP_WEIGHT), float_hex(STYLE_WEIGHT),
+    ])
+}
+
+/// The `candidate_rerank_state` value, spelled as `json.dumps(state, sort_keys=True)`.
+pub fn state_json(reference: str, scoring: str, low: f64, high: f64) -> str {
+    "{\"bounds\": [\"${float_hex(low)}\", \"${float_hex(high)}\"], \"reference\": \"$reference\", \"scoring\": \"$scoring\"}"
+}

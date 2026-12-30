@@ -1,0 +1,112 @@
+/// Vector similarity and score blending: no I/O.
+namespace rerank
+
+pub const PROVENANCE_WEIGHT: f64 = 0.45
+pub const EFFNET_WEIGHT: f64 = 0.55
+pub const CLAP_WEIGHT: f64 = 0.30
+pub const STYLE_WEIGHT: f64 = 0.15
+
+/// One embedding space: unit vectors stored back to back, `dim` values per key.
+pub struct Space {
+    pub keys: Vec<str>,
+    pub values: Vec<f32>,
+    pub dim: u64,
+}
+
+pub struct Affinity {
+    pub similarity: f64,
+    pub neighbor: str,
+}
+
+@derive(Copy)
+priv struct Hit { sim: f32, index: u64 }
+
+pub fn dot(a: [f32], b: [f32]) -> f32 requires a.len == b.len {
+    let acc0 = std.simd.f32x8.splat(0.0)
+    let acc1 = std.simd.f32x8.splat(0.0)
+    let i: u64 = 0
+    while i + 16 <= a.len {
+        acc0 = std.simd.f32x8.fma(std.simd.f32x8.load_slice(a, i), std.simd.f32x8.load_slice(b, i), acc0)
+        acc1 = std.simd.f32x8.fma(std.simd.f32x8.load_slice(a, i + 8), std.simd.f32x8.load_slice(b, i + 8), acc1)
+        i += 16
+    }
+    let sum: f32 = std.simd.f32x8.reduce_add(acc0 + acc1)
+    while i < a.len {
+        sum += a[i] * b[i]
+        i += 1
+    }
+    sum
+}
+
+/// Decodes a little-endian float32 blob and scales it to unit length.
+pub fn unit_vector(key: str, blob: [u8]) -> Vec<f32> fails { Failure } {
+    if blob.len == 0 || blob.len % 4 != 0 {
+        fail Failure { message: "embedding for $key is not a float32 vector (${blob.len} bytes)" }
+    }
+    let out: Vec<f32> = Vec.with_capacity(blob.len / 4)
+    let at: u64 = 0
+    while at < blob.len {
+        let bits: u32 = blob[at].to_u32() | (blob[at + 1].to_u32() << 8) |
+            (blob[at + 2].to_u32() << 16) | (blob[at + 3].to_u32() << 24)
+        out.push(std.f32.from_bits(bits))
+        at += 4
+    }
+    let norm: f32 = dot(out.view_of(), out.view_of()).sqrt() + 0.000000001
+    for x in mut out { x = x / norm }
+    out
+}
+
+pub fn Space.new() -> Space { Space { keys: [], values: [], dim: 0 } }
+
+pub fn Space.add(mut s: Space, key: str, v: [f32]) fails { Failure } {
+    if s.keys.len() == 0 { s.dim = v.len }
+    if v.len != s.dim {
+        fail Failure { message: "embedding for $key has ${v.len} dimensions, expected ${s.dim}" }
+    }
+    for x in v { s.values.push(x) }
+    s.keys.push(key.clone())
+}
+
+/// Mean cosine similarity to the `top_k` nearest keys (at least one), clamped to 0..1, and the
+/// nearest key. `.None` when the space is empty or `v` has another dimension.
+pub fn Space.affinity(s: Space, v: [f32], top_k: u64) -> Option<Affinity> {
+    let n = s.keys.len()
+    if n == 0 || v.len != s.dim { return .None }
+    let want: u64 = std.num.min(std.num.max(1u64, top_k), n)
+    // Best first; an equal similarity keeps the earlier key.
+    let best: Vec<Hit> = Vec.with_capacity(want + 1)
+    let values: [f32] = s.values.view_of()
+    for i in 0..n {
+        let sim = dot(values[i * s.dim..(i + 1) * s.dim], v)
+        if best.len() == want && sim <= best[want - 1].sim { continue }
+        if best.len() == want { let _ = best.pop() ?? Hit { sim: 0.0, index: 0 } }
+        best.push(Hit { sim, index: i })
+        let at = best.len() - 1
+        while at > 0 && best[at].sim > best[at - 1].sim {
+            let above = best[at - 1]
+            best[at - 1] = best[at]
+            best[at] = above
+            at -= 1
+        }
+    }
+    let sum: f64 = 0.0
+    for hit in best { sum += hit.sim.to_f64() }
+    let mean = sum / want.to_f64()
+    .Some(Affinity {
+        similarity: std.num.clamp(mean, 0.0, 1.0),
+        neighbor: s.keys[best[0].index].clone(),
+    })
+}
+
+pub fn content_score(effnet: f64, clap: f64, style: f64) -> f64 {
+    EFFNET_WEIGHT * effnet + CLAP_WEIGHT * clap + STYLE_WEIGHT * style
+}
+
+pub fn combined_score(provenance_norm: f64, content: f64) -> f64 {
+    PROVENANCE_WEIGHT * provenance_norm + (1.0 - PROVENANCE_WEIGHT) * content
+}
+
+/// Min-max normalization; every score is 1 when they are all equal.
+pub fn normalize(score: f64, low: f64, high: f64) -> f64 {
+    if high == low { 1.0 } else { (score - low) / (high - low) }
+}
