@@ -15,7 +15,7 @@ import subprocess
 import spotipy
 from dotenv import find_dotenv, load_dotenv
 from loguru import logger
-from spotipy.oauth2 import SpotifyOAuth
+from spotipy.oauth2 import SpotifyOAuth, SpotifyOauthError
 from spotipy.cache_handler import CacheFileHandler
 
 from . import db
@@ -110,6 +110,21 @@ def client(open_browser: bool = True) -> spotipy.Spotify:
         cache_handler=CacheFileHandler(cache_path=_token_cache_path()),
     )
     return spotipy.Spotify(auth_manager=auth)
+
+
+def login() -> spotipy.Spotify:
+    """Build a client for `acetate auth`, asking for consent again if Spotify has
+    revoked the saved login. The old file stays until a new login replaces it."""
+    sp = client(open_browser=True)
+    manager = sp.auth_manager
+    try:
+        manager.validate_token(manager.cache_handler.get_cached_token())
+    except SpotifyOauthError as exc:
+        if exc.error != "invalid_grant":
+            raise
+        logger.info("The saved Spotify login no longer works; opening the browser for a new one")
+        manager.get_access_token(as_dict=False, check_cache=False)
+    return sp
 
 
 def has_cached_token() -> bool:

@@ -124,7 +124,7 @@ def _require_creds() -> None:
 def auth_login() -> None:
     """Run the one-time browser OAuth and cache a refresh token."""
     _require_creds()
-    me = auth.client(open_browser=True).me()
+    me = auth.login().me()
     console.print(f"[green]Authenticated as[/] {me['display_name']} ({me['id']})")
     console.print(f"Token cached. Scopes: {', '.join(auth.SCOPES)}")
 
