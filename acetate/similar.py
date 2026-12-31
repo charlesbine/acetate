@@ -19,10 +19,11 @@ import json
 import numpy as np
 import requests
 
-from . import db, lastfm
+from . import db, embedding_requests, lastfm
 from .canon import recording_key as _rkey
 
 EMBED_MODEL = "discogs-effnet"
+CLAP_MODEL = "clap-music"
 
 # Last.fm etiquette: ≤5 req/s per IP averaged; we make 2 calls per track and
 # pace the loop so a full-library cache run stays well under it.
@@ -99,10 +100,20 @@ def find_recording(conn: sqlite3.Connection, query: str) -> sqlite3.Row | None:
         ).fetchone()
         if row:
             return row
-    return conn.execute(
+    row = conn.execute(
         "SELECT * FROM recording_stats WHERE artist LIKE ? OR title LIKE ? "
         "ORDER BY plays DESC LIMIT 1",
         (f"%{query}%", f"%{query}%"),
+    ).fetchone()
+    words = [word for word in query.split() if word.strip("-–—")]
+    if row or not words:
+        return row
+    # "Artist Title" without the dash: every word must appear in one or the other.
+    return conn.execute(
+        "SELECT * FROM recording_stats WHERE "
+        + " AND ".join(["artist || ' ' || title LIKE ?"] * len(words))
+        + " ORDER BY plays DESC LIMIT 1",
+        [f"%{word}%" for word in words],
     ).fetchone()
 
 
@@ -124,6 +135,8 @@ def _matrix(conn: sqlite3.Connection, model: str = EMBED_MODEL) -> tuple[list[st
         "JOIN recording_stats rs USING(recording_key) WHERE e.model = ?",
         (model,),
     ).fetchall()
+    if not rows:
+        raise RuntimeError(f"no {model} embeddings yet")
     keys = [r["recording_key"] for r in rows]
     mat = np.vstack([np.frombuffer(r["vector"], dtype=np.float32) for r in rows])
     mat = mat / (np.linalg.norm(mat, axis=1, keepdims=True) + 1e-9)
@@ -140,11 +153,29 @@ def sonic_neighbors(
         idx = keys.index(recording_key)
     except ValueError:
         return []  # seed not embedded (yet)
-    sims = mat @ mat[idx]
-    order = np.argsort(-sims)
+    return _nearest(conn, keys, mat @ mat[idx], k, exclude=recording_key)
+
+
+def sound_search(conn: sqlite3.Connection, text: str, k: int) -> list[dict]:
+    """Library tracks whose audio best matches a description, via CLAP.
+
+    The text encoder needs torch, so a sidecar turns the words into a vector;
+    the comparison happens here. Raises RuntimeError when that is not possible."""
+    keys, mat = _matrix(conn, CLAP_MODEL)
+    vector = np.frombuffer(embedding_requests.text_vector(text), dtype=np.float32)
+    return _nearest(conn, keys, mat @ (vector / (np.linalg.norm(vector) + 1e-9)), k)
+
+
+def _nearest(
+    conn: sqlite3.Connection,
+    keys: list[str],
+    sims: np.ndarray,
+    k: int,
+    exclude: str | None = None,
+) -> list[dict]:
     out = []
-    for j in order[: k + 1]:
-        if keys[j] == recording_key:
+    for j in np.argsort(-sims)[: k + 1]:
+        if keys[j] == exclude:
             continue
         r = conn.execute(
             "SELECT rs.artist, rs.title, rs.plays, rs.liked, rs.rep_track_id, "
@@ -256,6 +287,15 @@ def cache_lastfm(
                         detail={"has_stats": info is not None},
                     )
                 counts["fetched"] += 1
+            except lastfm.LastfmUnavailable:
+                # No recording can succeed, so this was not a fair attempt.
+                conn.execute(
+                    "UPDATE lastfm_track_runs SET attempts=attempts-1 "
+                    "WHERE recording_key=? AND surface=?",
+                    (rec["recording_key"], surface),
+                )
+                conn.commit()
+                raise
             except lastfm.LastfmAPIError as exc:
                 if exc.code == 6:
                     _finish_run(
@@ -285,9 +325,25 @@ def cache_lastfm(
 
 
 def collaborative(conn: sqlite3.Connection, artist: str, title: str, limit: int = 20) -> list[dict]:
-    """Last.fm co-listening neighbors, marked with in-library membership."""
+    """Last.fm co-listening neighbors, marked with in-library membership.
+
+    When Last.fm cannot answer, uses the neighbors `acetate similar cache` saved
+    earlier; those rows carry the date they were fetched in `as_of`."""
+    as_of = None
+    try:
+        matches = lastfm.track_similar(artist, title, limit=limit)
+    except lastfm.LastfmAPIError:
+        saved = conn.execute(
+            "SELECT sim_artist, sim_title, match, updated_at FROM lastfm_similar "
+            "WHERE recording_key=? ORDER BY match DESC LIMIT ?",
+            (_rkey(artist, title), limit),
+        ).fetchall()
+        if not saved:
+            raise
+        matches = [tuple(row)[:3] for row in saved]
+        as_of = saved[0]["updated_at"]
     out = []
-    for sim_artist, sim_title, match in lastfm.track_similar(artist, title, limit=limit):
+    for sim_artist, sim_title, match in matches:
         row = conn.execute(
             "SELECT plays, liked, rep_track_id FROM recording_stats WHERE recording_key = ?",
             (_rkey(sim_artist, sim_title),),
@@ -301,6 +357,7 @@ def collaborative(conn: sqlite3.Connection, artist: str, title: str, limit: int 
                 "plays": row["plays"] if row else 0,
                 "liked": bool(row["liked"]) if row else False,
                 "track_id": row["rep_track_id"] if row else None,
+                **({"as_of": as_of} if as_of else {}),
             }
         )
     return out

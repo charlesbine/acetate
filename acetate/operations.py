@@ -8,12 +8,13 @@ then read from SQLite through the chat agent's query-only connection.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from . import db
 
 SCHEDULER_STATE_KEY = "scheduler_snapshot"
+_PROCESS_STARTED_AT = db.utcnow()
 
 
 def _as_utc(value: str | None) -> datetime | None:
@@ -71,6 +72,7 @@ def record_scheduler_snapshot(
         "recorded_at": recorded_at,
         "active_jobs": sorted(active_jobs or []),
         "poll_minutes": poll_minutes,
+        "started_at": _PROCESS_STARTED_AT,
         "jobs": scheduled_jobs,
     }
     conn = db.connect(cache_kib=2048)
@@ -145,6 +147,7 @@ def scheduler_status(conn, now: datetime | None = None) -> dict[str, Any]:
         "recorded_at": recorded_at,
         "snapshot_age_seconds": age_seconds,
         "stale_after_seconds": stale_after_seconds,
+        "started_at": snapshot.get("started_at"),
         "active_jobs": snapshot.get("active_jobs") or [],
         "next_poll_at": next_poll,
         "last_poll_started_at": last_poll["started_at"] if last_poll else None,
@@ -152,6 +155,66 @@ def scheduler_status(conn, now: datetime | None = None) -> dict[str, Any]:
         "last_poll_status": last_poll["status"] if last_poll else None,
         "jobs": jobs,
     }
+
+
+def _run_failed(row) -> bool:
+    """A failed run, or an "ok" one where a step raised or a whole batch failed."""
+    if row["status"] != "ok":
+        return True
+    result = _json_dict(row["result"])
+    return any(
+        isinstance(part.get("error"), str) or _whole_batch_failed(part)
+        for part in (result, *result.values())
+        if isinstance(part, dict)
+    )
+
+
+def _whole_batch_failed(counts: dict[str, Any]) -> bool:
+    # Jobs count per-item errors instead of raising. A few bad items are normal,
+    # and a tiny batch says nothing about the provider.
+    size = next((counts[key] for key in ("seeds", "to_do", "seen") if key in counts), 0)
+    errors = counts.get("error")
+    return isinstance(size, int) and isinstance(errors, int) and 5 <= size <= errors
+
+
+def problems(conn, now: datetime | None = None) -> list[str]:
+    """What monitoring should alert on. Names the failing part, never the raw error."""
+    from . import embedding_requests
+
+    now = now or datetime.now(timezone.utc)
+    scheduler = scheduler_status(conn, now)
+    found = []
+    if scheduler["state"] != "running":
+        found.append(f"scheduler is {scheduler['state']}")
+    # A poll that hangs or dies before recording a run leaves no failure behind.
+    since = [_as_utc(scheduler["last_poll_finished_at"]), _as_utc(scheduler.get("started_at"))]
+    since = max(filter(None, since), default=None)
+    limit = timedelta(seconds=scheduler.get("stale_after_seconds") or 0)
+    if since and scheduler["state"] == "running" and now - since > limit:
+        found.append("job poll stopped reporting")
+    for job in (item["job"] for item in scheduler["jobs"]):
+        runs = conn.execute(
+            "SELECT status, result, started_at FROM job_run WHERE job=? ORDER BY id DESC LIMIT 3",
+            (job,),
+        ).fetchall()
+        if not runs or not _run_failed(runs[0]):
+            continue
+        # One failure of a frequent job is often a passing network error. For a
+        # daily job it means a whole day without a result.
+        good = next((_as_utc(run["started_at"]) for run in runs if not _run_failed(run)), None)
+        if good is None or now - good > timedelta(hours=25):
+            found.append(f"job {job} keeps failing")
+    # "unknown" means the optional sidecar was never set up.
+    if (state := embedding_requests.worker_status(conn)["state"]) in ("stale", "stopped"):
+        found.append(f"embedding sidecar is {state}")
+    search = conn.execute(
+        "SELECT status, updated_at FROM sound_queries "
+        "WHERE status IN ('available','error') ORDER BY updated_at DESC LIMIT 1"
+    ).fetchone()
+    if search and search["status"] == "error":
+        if now - _as_utc(search["updated_at"]) < timedelta(hours=24):
+            found.append("the last sound search failed")
+    return found
 
 
 def _job_status(conn, recent_limit: int) -> dict[str, Any]:

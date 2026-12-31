@@ -7,17 +7,28 @@ come from model arguments. This module stays compatible with sidecar Python 3.11
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
+import subprocess
+import tempfile
+import time
+from array import array
+from collections.abc import Callable
 from datetime import datetime, timezone
+from pathlib import Path
 
 from . import canon, db
+from .embedding_guard import BUSY_EXIT
 
 MODELS = ("discogs-effnet", "discogs400", "clap-music")
 MAX_TRACKS = 5
 MAX_PENDING = 20
 MAX_ATTEMPTS = 3
 STAGE_TIMEOUT = 600
+MAX_SOUND_QUERIES = 5
+SOUND_WAIT = 120
+CLAP_WORKER = Path(__file__).parent.parent / "scripts" / "clap_worker.py"
 
 
 class PreviewUnavailable(LookupError):
@@ -313,3 +324,83 @@ def prepare_audio(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
     conn.commit()
     if state != "fetched":
         raise PreviewUnavailable("source_not_covered: no matching preview is available")
+
+
+class WorkerBusy(RuntimeError):
+    """Another audio model is loaded; only one may run at a time."""
+
+
+def encode_text(text: str, run: Callable[[list[str]], int]) -> bytes:
+    """Encode with clap_worker.py; `run` starts it with these arguments and returns its exit code."""
+    with tempfile.TemporaryDirectory() as folder:
+        out = Path(folder) / "vector.json"
+        code = run(["textvec", f"--prompt={text}", f"--out={out}"])
+        if code == BUSY_EXIT:
+            raise WorkerBusy("another audio job is running; try again shortly")
+        if code:
+            raise RuntimeError(f"CLAP worker failed (exit {code})")
+        return array("f", json.loads(out.read_text())["vectors"][0]).tobytes()
+
+
+def _run_local_worker(args: list[str]) -> int:
+    command = ["uv", "run", str(CLAP_WORKER), *args]
+    try:
+        return subprocess.run(command, stdout=subprocess.DEVNULL, timeout=STAGE_TIMEOUT).returncode
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"CLAP worker failed: {type(exc).__name__}") from exc
+
+
+def text_vector(text: str, *, wait: float = SOUND_WAIT) -> bytes:
+    """The CLAP vector for a sound description, computed by the sidecar on first use."""
+    text = " ".join(text.split())
+    if not 1 <= len(text) <= 300:
+        raise RuntimeError("describe the sound in 1–300 characters")
+    conn = db.connect(cache_kib=2048)
+    try:
+        lookup = "SELECT status, vector, error FROM sound_queries WHERE text=?"
+        row = conn.execute(lookup, (text,)).fetchone()
+        if row is None or row["status"] != "available":
+            now = db.utcnow()
+            if worker_status(conn)["state"] in ("unknown", "stale", "stopped"):
+                if not CLAP_WORKER.exists():
+                    raise RuntimeError("the audio embedding sidecar is not running")
+                # A source checkout has the worker, so run it here instead of queueing.
+                vector = encode_text(text, _run_local_worker)
+                conn.execute(
+                    "INSERT OR REPLACE INTO sound_queries(text,status,vector,requested_at,"
+                    "updated_at) VALUES(?,'available',?,?,?)",
+                    (text, vector, now, db.utcnow()),
+                )
+                conn.commit()
+                return vector
+            conn.execute("BEGIN IMMEDIATE")
+            waiting = conn.execute(
+                "SELECT COUNT(*) FROM sound_queries "
+                "WHERE status IN ('queued','running') AND text<>?",
+                (text,),
+            ).fetchone()[0]
+            if waiting >= MAX_SOUND_QUERIES:
+                conn.rollback()
+                raise RuntimeError("too many sound searches are waiting; try again shortly")
+            conn.execute(
+                "INSERT INTO sound_queries(text,status,requested_at,updated_at) "
+                "VALUES(?,'queued',?,?) ON CONFLICT(text) DO UPDATE SET status='queued',"
+                "error=NULL,requested_at=excluded.requested_at,updated_at=excluded.updated_at "
+                "WHERE sound_queries.status='error'",
+                (text, now, now),
+            )
+            conn.commit()
+        deadline = time.monotonic() + wait
+        while True:
+            row = conn.execute(lookup, (text,)).fetchone()
+            if row["status"] == "available":
+                return row["vector"]
+            if row["status"] == "error":
+                raise RuntimeError(f"sound search failed: {row['error']}")
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    "the audio sidecar is busy; this search stays queued, so try it again in a minute"
+                )
+            time.sleep(1)
+    finally:
+        conn.close()

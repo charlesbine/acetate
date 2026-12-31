@@ -356,6 +356,14 @@ def harvest(
             for key in ("similar", "tracks", "albums", "candidates"):
                 counts[key] += normalized[key]
             conn.commit()
+        except lastfm.LastfmUnavailable:
+            # No artist can succeed, so this was not a fair attempt.
+            conn.execute(
+                "UPDATE lastfm_artist_cache SET attempts=attempts-1 WHERE artist_key=?",
+                (seed["artist_key"],),
+            )
+            conn.commit()
+            raise
         except requests.RequestException as exc:
             status = _mark_failure(conn, seed["artist_key"], row["attempts"], exc)
             counts["miss" if status == "miss" else "error"] += 1

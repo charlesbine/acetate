@@ -22,12 +22,19 @@ from acetate import db, embedding_requests as requests  # noqa: E402
 from acetate.embedding_guard import BUSY_EXIT, slot  # noqa: E402
 
 
+# Set by --once. The app reads the heartbeat as "a sidecar is here to serve the
+# queue", which a process that exits after one request must not claim.
+one_shot = False
+
+
 def heartbeat(conn, state: str) -> None:
-    conn.execute(
-        "INSERT INTO kv_state(key,value,updated_at) VALUES('embedding_worker',?,?) "
-        "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-        (state, db.utcnow()),
-    )
+    """Publish the worker's state, and commit the request changes made alongside it."""
+    if not one_shot:
+        conn.execute(
+            "INSERT INTO kv_state(key,value,updated_at) VALUES('embedding_worker',?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+            (state, db.utcnow()),
+        )
     conn.commit()
 
 
@@ -110,6 +117,37 @@ def process_one(conn, *, local: bool = False) -> bool:
     return True
 
 
+def process_sound_query(conn, *, local: bool = False) -> bool:
+    """Turn the oldest waiting sound description into its CLAP text vector."""
+    row = conn.execute(
+        "SELECT text FROM sound_queries WHERE status='queued' ORDER BY requested_at LIMIT 1"
+    ).fetchone()
+    if row is None:
+        return False
+
+    def finish(status: str, vector: bytes | None = None, error: str | None = None) -> None:
+        conn.execute(
+            "UPDATE sound_queries SET status=?,vector=?,error=?,updated_at=? WHERE text=?",
+            (status, vector, error, db.utcnow(), row["text"]),
+        )
+        conn.commit()
+
+    finish("running")
+    heartbeat(conn, "running")
+    try:
+        vector = requests.encode_text(
+            row["text"],
+            lambda args: run_stage(worker_command("clap_worker.py", *args, local=local)),
+        )
+        finish("available", vector=vector)
+    except requests.WorkerBusy:
+        finish("queued")
+    except Exception as exc:
+        finish("error", error=f"{type(exc).__name__}: {exc}"[:300])
+    heartbeat(conn, "idle")
+    return True
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="Serve at most one request, then exit.")
@@ -117,6 +155,8 @@ def main() -> int:
         "--local", action="store_true", help="Use the workers' isolated uv environments."
     )
     args = parser.parse_args()
+    global one_shot
+    one_shot = args.once
     with slot(db.db_path().parent, "requests") as acquired:
         if not acquired:
             return BUSY_EXIT
@@ -131,12 +171,19 @@ def main() -> int:
             "updated_at=? WHERE status='running'",
             (db.utcnow(),),
         )
+        conn.execute(
+            "UPDATE sound_queries SET status='error',error='worker interrupted; search again', "
+            "updated_at=? WHERE status='running'",
+            (db.utcnow(),),
+        )
         conn.commit()
         next_backfill = 0.0
         try:
             while True:
                 heartbeat(conn, "idle")
-                worked = process_one(conn, local=args.local)
+                # Someone is waiting on a sound search, so it goes first.
+                worked = not args.once and process_sound_query(conn, local=args.local)
+                worked = worked or process_one(conn, local=args.local)
                 if args.once:
                     return 0
                 if not worked and time.monotonic() >= next_backfill:
@@ -165,7 +212,8 @@ def main() -> int:
                         # Honor requests arriving during a background stage before
                         # starting the next model. Models never reside together.
                         if conn.execute(
-                            "SELECT 1 FROM embedding_requests WHERE status='queued' LIMIT 1"
+                            "SELECT 1 FROM embedding_requests WHERE status='queued' UNION ALL "
+                            "SELECT 1 FROM sound_queries WHERE status='queued' LIMIT 1"
                         ).fetchone():
                             break
                     next_backfill = time.monotonic() + max(

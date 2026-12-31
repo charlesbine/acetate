@@ -20,6 +20,8 @@ def test_scheduled_job_runs_in_child_and_records_result(tmp_path, monkeypatch):
 
 
 def test_backfill_closes_connection_on_failure(tmp_path, monkeypatch):
+    monkeypatch.setenv("LASTFM_API_KEY", "key")
+    monkeypatch.setattr(jobs.lastfm, "check", lambda: None)
     conn = db.connect(tmp_path / "jobs.sqlite")
     monkeypatch.setattr(db, "connect", lambda: conn)
 

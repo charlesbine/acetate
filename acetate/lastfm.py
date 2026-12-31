@@ -21,6 +21,18 @@ class LastfmAPIError(requests.RequestException):
         self.code = code
 
 
+class LastfmUnavailable(LastfmAPIError):
+    """Last.fm refuses this API key, so every other call would fail as well."""
+
+
+KEY_REFUSED = {
+    10: "Last.fm says the API key is invalid",
+    26: "Last.fm suspended the API key",
+    # Required for everything but scrobbling since 2026-12-01.
+    33: "Last.fm requires the API key's owner to have a Pro subscription",
+}
+
+
 @dataclass(frozen=True)
 class TagLookup:
     tags: list[tuple[str, int]]
@@ -29,18 +41,39 @@ class TagLookup:
 
 
 def _call(method: str, **params) -> dict:
-    params.update(method=method, api_key=os.environ["LASTFM_API_KEY"], format="json", autocorrect=1)
-    resp = requests.get(
-        API_ROOT, params=params, timeout=15, headers={"User-Agent": "acetate/0.2 (personal)"}
-    )
-    resp.raise_for_status()
-    payload = resp.json()
-    if isinstance(payload, dict) and payload.get("error") is not None:
-        raise LastfmAPIError(
-            str(payload.get("message") or f"Last.fm API error {payload['error']}"),
-            int(payload["error"]),
+    key = os.environ.get("LASTFM_API_KEY")
+    if not key:
+        raise LastfmUnavailable("LASTFM_API_KEY is not set")
+    params.update(method=method, api_key=key, format="json", autocorrect=1)
+    # requests puts the full URL, API key included, in its messages, and callers
+    # log, store and show errors. Never let one of those exceptions through.
+    # Loguru also prints the value of every variable on a `raise` line, so build
+    # each message before raising it.
+    try:
+        resp = requests.get(
+            API_ROOT, params=params, timeout=15, headers={"User-Agent": "acetate/0.2 (personal)"}
         )
+    except requests.RequestException as exc:
+        reason = f"Last.fm request failed: {type(exc).__name__}"
+        raise LastfmAPIError(reason) from None
+    try:
+        payload = resp.json()
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict) and payload.get("error") is not None:
+        code = int(payload["error"])
+        if code in KEY_REFUSED:
+            raise LastfmUnavailable(KEY_REFUSED[code], code)
+        message = str(payload.get("message") or f"Last.fm API error {code}").replace(key, "<key>")
+        raise LastfmAPIError(message, code)
+    if not resp.ok or not isinstance(payload, dict):
+        raise LastfmAPIError(f"Last.fm returned HTTP {resp.status_code} without usable data")
     return payload
+
+
+def check() -> None:
+    """Raise unless Last.fm still answers this API key."""
+    _call("track.getsimilar", artist="Cher", track="Believe", limit=1)
 
 
 def _tags(payload: dict) -> list[tuple[str, int]]:

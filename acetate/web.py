@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from contextlib import closing
 from datetime import date, timedelta
 from html import escape
 from pathlib import Path
@@ -92,7 +93,7 @@ def _csrf_error(request: Request) -> str | None:
 @app.middleware("http")
 async def resolve_identity(request: Request, call_next):
     # Container health checks intentionally do not traverse the auth proxy.
-    if request.url.path != "/healthz":
+    if request.url.path not in ("/healthz", "/healthz/jobs"):
         try:
             request.state.identity = access.identity_from_headers(request.headers)
         except HTTPException as exc:
@@ -2572,6 +2573,23 @@ def healthz() -> JSONResponse:
     return JSONResponse({"status": "ok", "db": "up", "time": db.utcnow()})
 
 
+@app.get("/healthz/jobs")
+def healthz_jobs() -> JSONResponse:
+    """For monitoring: 503 when background work that users rely on keeps failing.
+
+    Separate from /healthz so an outside failure (a revoked Spotify login, a
+    refused Last.fm key) raises an alert without marking the container unhealthy.
+    """
+    from . import operations
+
+    with closing(db.connect()) as conn:
+        problems = operations.problems(conn)
+    return JSONResponse(
+        {"status": "failing" if problems else "ok", "problems": problems},
+        status_code=503 if problems else 200,
+    )
+
+
 # --------------------------------------------------------------------------- #
 #  Hyperspace: the embedding-space point cloud
 # --------------------------------------------------------------------------- #
@@ -2735,30 +2753,20 @@ def hyperspace_detail(id: str, space: str = "effnet") -> JSONResponse:
 def hyperspace_clapquery(
     text: str = Form(...), _identity: access.Identity = Depends(access.require_query)
 ) -> JSONResponse:
-    """Free-text CLAP search for the map: shells into the CLAP worker env
-    (~15s: model load + text encode + cosine). Degrades to a clear error on
-    hosts without the local uv/torch env (e.g. the slim deploy image)."""
-    import subprocess
+    """Free-text CLAP search for the map. The first search for a phrase waits for
+    the embedding sidecar to load its model; repeats are immediate."""
+    from . import similar
 
-    script = Path(__file__).parent.parent / "scripts" / "clap_worker.py"
     try:
-        proc = subprocess.run(
-            ["uv", "run", str(script), "query", "--text", text, "--k=80"],
-            capture_output=True,
-            text=True,
-            timeout=240,
-        )
-        line = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else ""
-        d = json.loads(line)
-    except Exception as exc:
-        return JSONResponse({"error": f"CLAP search unavailable here: {str(exc)[:120]}"})
-    if d.get("error"):
-        return JSONResponse({"error": d["error"]})
+        with closing(db.connect()) as conn:
+            results = similar.sound_search(conn, text, 80)
+    except RuntimeError as exc:
+        return JSONResponse({"error": f"Sound search unavailable: {exc}"})
     return JSONResponse(
         {
             "results": [
                 {"i": r["track_id"], "s": r["score"], "artist": r["artist"], "title": r["title"]}
-                for r in d["results"]
+                for r in results
             ]
         }
     )

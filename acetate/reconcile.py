@@ -89,6 +89,7 @@ VPS_OWNED_TABLES = (
     "chat_threads",
     "chat_messages",
     "embedding_requests",
+    "sound_queries",
     "managed_playlists",
     "managed_playlist_tracks",
     "job_run",
