@@ -47,12 +47,15 @@ def _call(method: str, **params) -> dict:
     params.update(method=method, api_key=key, format="json", autocorrect=1)
     # requests puts the full URL, API key included, in its messages, and callers
     # log, store and show errors. Never let one of those exceptions through.
+    # Loguru also prints the value of every variable on a `raise` line, so build
+    # each message before raising it.
     try:
         resp = requests.get(
             API_ROOT, params=params, timeout=15, headers={"User-Agent": "acetate/0.2 (personal)"}
         )
     except requests.RequestException as exc:
-        raise LastfmAPIError(f"Last.fm request failed: {type(exc).__name__}") from None
+        reason = f"Last.fm request failed: {type(exc).__name__}"
+        raise LastfmAPIError(reason) from None
     try:
         payload = resp.json()
     except ValueError:
@@ -61,8 +64,8 @@ def _call(method: str, **params) -> dict:
         code = int(payload["error"])
         if code in KEY_REFUSED:
             raise LastfmUnavailable(KEY_REFUSED[code], code)
-        message = str(payload.get("message") or f"Last.fm API error {code}")
-        raise LastfmAPIError(message.replace(key, "<key>"), code)
+        message = str(payload.get("message") or f"Last.fm API error {code}").replace(key, "<key>")
+        raise LastfmAPIError(message, code)
     if not resp.ok or not isinstance(payload, dict):
         raise LastfmAPIError(f"Last.fm returned HTTP {resp.status_code} without usable data")
     return payload

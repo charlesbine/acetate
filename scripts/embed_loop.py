@@ -22,7 +22,14 @@ from acetate import db, embedding_requests as requests  # noqa: E402
 from acetate.embedding_guard import BUSY_EXIT, slot  # noqa: E402
 
 
+# Set by --once. The app reads the heartbeat as "a sidecar is here to serve the
+# queue", which a process that exits after one request must not claim.
+one_shot = False
+
+
 def heartbeat(conn, state: str) -> None:
+    if one_shot:
+        return
     conn.execute(
         "INSERT INTO kv_state(key,value,updated_at) VALUES('embedding_worker',?,?) "
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
@@ -110,7 +117,7 @@ def process_one(conn, *, local: bool = False) -> bool:
     return True
 
 
-def process_sound_query(conn) -> bool:
+def process_sound_query(conn, *, local: bool = False) -> bool:
     """Turn the oldest waiting sound description into its CLAP text vector."""
     row = conn.execute(
         "SELECT text FROM sound_queries WHERE status='queued' ORDER BY requested_at LIMIT 1"
@@ -129,7 +136,8 @@ def process_sound_query(conn) -> bool:
     heartbeat(conn, "running")
     try:
         vector = requests.encode_text(
-            row["text"], lambda args: run_stage(worker_command("clap_worker.py", *args))
+            row["text"],
+            lambda args: run_stage(worker_command("clap_worker.py", *args, local=local)),
         )
         finish("available", vector=vector)
     except requests.WorkerBusy:
@@ -147,6 +155,8 @@ def main() -> int:
         "--local", action="store_true", help="Use the workers' isolated uv environments."
     )
     args = parser.parse_args()
+    global one_shot
+    one_shot = args.once
     with slot(db.db_path().parent, "requests") as acquired:
         if not acquired:
             return BUSY_EXIT
@@ -172,7 +182,7 @@ def main() -> int:
             while True:
                 heartbeat(conn, "idle")
                 # Someone is waiting on a sound search, so it goes first.
-                worked = not args.once and process_sound_query(conn)
+                worked = not args.once and process_sound_query(conn, local=args.local)
                 worked = worked or process_one(conn, local=args.local)
                 if args.once:
                     return 0

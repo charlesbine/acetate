@@ -6,6 +6,7 @@ import json
 
 import pytest
 import requests
+from loguru import logger
 
 from acetate import agent, genre, jobs, lastfm, lastfm_artists, similar
 from tests.conftest import add_recording
@@ -55,6 +56,29 @@ def test_errors_explain_themselves_without_the_key(monkeypatch, reply, kind, tex
         lastfm.check()
     assert KEY not in str(caught.value)
     assert isinstance(caught.value, lastfm.LastfmUnavailable) == (reply is PRO_REQUIRED)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        PRO_REQUIRED,
+        Reply(200, {"error": 29, "message": "Rate limit"}),
+        Reply(502),
+        requests.ConnectionError(f"/2.0/?api_key={KEY}"),
+    ],
+)
+def test_logged_tracebacks_do_not_show_the_key(monkeypatch, reply) -> None:
+    answer(monkeypatch, reply)
+    lines: list[str] = []
+    sink = logger.add(lines.append, backtrace=True, diagnose=True)
+    try:
+        lastfm.track_similar("Cher", "Believe")
+    except lastfm.LastfmAPIError:
+        logger.exception("lookup failed")
+    finally:
+        logger.remove(sink)
+    assert "Believe" in "".join(lines)  # variables really are being printed
+    assert KEY not in "".join(lines)
 
 
 def test_similar_tracks_uses_saved_results_when_the_key_is_refused(monkeypatch, conn) -> None:

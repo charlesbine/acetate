@@ -137,3 +137,23 @@ def test_a_checkout_without_the_sidecar_runs_the_worker_directly(path, monkeypat
     assert conn.execute("SELECT COUNT(*) FROM sound_queries").fetchone()[0] == 0
     assert np.frombuffer(embedding_requests.text_vector("warm"), np.float32).tolist() == [1, 2]
     assert embedding_requests.worker_status(conn)["state"] == "unknown"
+
+
+def test_one_shot_runs_leave_no_heartbeat(path, monkeypatch) -> None:
+    loop = load_script("embed_loop")
+    conn = db.connect()
+    monkeypatch.setattr("sys.argv", ["embed_loop.py", "--once", "--local"])
+    assert loop.main() == 0
+    loop.heartbeat(conn, "running")  # what process_one does mid-request
+    assert embedding_requests.worker_status(conn)["state"] == "unknown"
+
+
+def test_a_local_controller_uses_the_isolated_worker_environment(path, monkeypatch) -> None:
+    loop = load_script("embed_loop")
+    conn = db.connect()
+    loop.heartbeat(conn, "idle")
+    with pytest.raises(RuntimeError, match="stays queued"):
+        embedding_requests.text_vector("warm", wait=0)
+    calls = fake_stage(loop, monkeypatch)
+    loop.process_sound_query(conn, local=True)
+    assert calls[0][:2] == ["uv", "run"]
