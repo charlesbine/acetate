@@ -13,7 +13,7 @@ one website home, and one agent tool.
 | [Compute statistics over your library](#analyze-library) | read-only | `/chat` | `analyze_db` |
 | [Propose a playlist](#propose-smart-playlist) | proposal only | `/chat` | `propose_playlist` |
 | [Find similar tracks](#find-similar-tracks) | read-only | `/chat` | `similar_tracks` |
-| [Search by sound](#search-by-sound) | read-only; local compute | `/hyperspace` | `search_by_sound` |
+| [Search by sound](#search-by-sound) | stores the description; local compute | `/hyperspace` | `search_by_sound` |
 | [Discover artists from a playlist](#discover-artists) | read-only | `/tools#discover-artists` | `discover_artists` |
 | [Inspect system status](#system-status) | read-only | `/pipeline` | `system_status` |
 | [Request missing track embeddings](#request-embeddings) | administrator; queues local audio work | `/chat` | `request_embeddings` |
@@ -142,15 +142,15 @@ Search audio using a natural-language description of texture, mood, or style.
 - **When to use:** The user describes a sound instead of naming a track.
 - **How it works:** Embeds the text with CLAP and searches the compatible audio-vector space.
 - **Output:** Ranked recordings whose audio best matches the description.
-- **Access:** read-only; local compute
+- **Access:** stores the description; local compute
 - **Website:** `/hyperspace`
 - **Agent tool:** `search_by_sound`
 - **Example:** “Warm, hypnotic dub techno with no vocals.”
 
 Limitations:
 
-- Requires the local CLAP environment.
-- A query may take around 15 seconds.
+- Requires the embedding sidecar, or a source checkout with uv.
+- A new description may take around 30 seconds; repeats are immediate.
 
 ## Discover artists from a playlist
 <a id="discover-artists"></a>

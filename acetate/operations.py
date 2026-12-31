@@ -14,6 +14,7 @@ from typing import Any
 from . import db
 
 SCHEDULER_STATE_KEY = "scheduler_snapshot"
+_PROCESS_STARTED_AT = db.utcnow()
 
 
 def _as_utc(value: str | None) -> datetime | None:
@@ -71,6 +72,7 @@ def record_scheduler_snapshot(
         "recorded_at": recorded_at,
         "active_jobs": sorted(active_jobs or []),
         "poll_minutes": poll_minutes,
+        "started_at": _PROCESS_STARTED_AT,
         "jobs": scheduled_jobs,
     }
     conn = db.connect(cache_kib=2048)
@@ -145,6 +147,7 @@ def scheduler_status(conn, now: datetime | None = None) -> dict[str, Any]:
         "recorded_at": recorded_at,
         "snapshot_age_seconds": age_seconds,
         "stale_after_seconds": stale_after_seconds,
+        "started_at": snapshot.get("started_at"),
         "active_jobs": snapshot.get("active_jobs") or [],
         "next_poll_at": next_poll,
         "last_poll_started_at": last_poll["started_at"] if last_poll else None,
@@ -155,13 +158,23 @@ def scheduler_status(conn, now: datetime | None = None) -> dict[str, Any]:
 
 
 def _run_failed(row) -> bool:
-    """A failed run, or one that finished but recorded an error from one of its steps."""
+    """A failed run, or an "ok" one where a step raised or a whole batch failed."""
     if row["status"] != "ok":
         return True
+    result = _json_dict(row["result"])
     return any(
-        isinstance(step, dict) and isinstance(step.get("error"), str)
-        for step in _json_dict(row["result"]).values()
+        isinstance(part.get("error"), str) or _whole_batch_failed(part)
+        for part in (result, *result.values())
+        if isinstance(part, dict)
     )
+
+
+def _whole_batch_failed(counts: dict[str, Any]) -> bool:
+    # Jobs count per-item errors instead of raising. A few bad items are normal,
+    # and a tiny batch says nothing about the provider.
+    size = next((counts[key] for key in ("seeds", "to_do", "seen") if key in counts), 0)
+    errors = counts.get("error")
+    return isinstance(size, int) and isinstance(errors, int) and 5 <= size <= errors
 
 
 def problems(conn, now: datetime | None = None) -> list[str]:
@@ -173,6 +186,12 @@ def problems(conn, now: datetime | None = None) -> list[str]:
     found = []
     if scheduler["state"] != "running":
         found.append(f"scheduler is {scheduler['state']}")
+    # A poll that hangs or dies before recording a run leaves no failure behind.
+    since = [_as_utc(scheduler["last_poll_finished_at"]), _as_utc(scheduler.get("started_at"))]
+    since = max(filter(None, since), default=None)
+    limit = timedelta(seconds=scheduler.get("stale_after_seconds") or 0)
+    if since and scheduler["state"] == "running" and now - since > limit:
+        found.append("job poll stopped reporting")
     for job in (item["job"] for item in scheduler["jobs"]):
         runs = conn.execute(
             "SELECT status, result, started_at FROM job_run WHERE job=? ORDER BY id DESC LIMIT 3",

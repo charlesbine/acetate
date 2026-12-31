@@ -295,11 +295,14 @@ WORKFLOWS = (
         },
         web_path="/hyperspace",
         web_label="Open Hyperspace",
-        access="read-only; local compute",
+        access="stores the description; local compute",
         when_to_use="The user describes a sound instead of naming a track.",
         how_it_works="Embeds the text with CLAP and searches the compatible audio-vector space.",
         output="Ranked recordings whose audio best matches the description.",
-        limitations=("Requires the local CLAP environment.", "A query may take around 15 seconds."),
+        limitations=(
+            "Requires the embedding sidecar, or a source checkout with uv.",
+            "A new description may take around 30 seconds; repeats are immediate.",
+        ),
         example="Warm, hypnotic dub techno with no vocals.",
     ),
     Workflow(

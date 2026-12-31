@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -17,7 +18,7 @@ from tests.test_embedding_requests import load_script
 def path(tmp_path, monkeypatch):
     path = tmp_path / "a.db"
     monkeypatch.setenv("ACETATE_DB", str(path))
-    monkeypatch.setattr(embedding_requests, "LOCAL_WORKER", tmp_path / "missing.py")
+    monkeypatch.setattr(embedding_requests, "CLAP_WORKER", tmp_path / "missing.py")
     similar._MAT_CACHE.clear()
     conn = db.connect()
     db.init_db(conn)
@@ -114,3 +115,25 @@ def test_the_queue_is_bounded(path) -> None:
         embedding_requests.text_vector("one more", wait=0)
     with pytest.raises(RuntimeError, match="1–300"):
         embedding_requests.text_vector("x" * 301)
+
+
+def test_a_checkout_without_the_sidecar_runs_the_worker_directly(path, monkeypatch) -> None:
+    script = path.parent / "clap_worker.py"
+    script.touch()
+    monkeypatch.setattr(embedding_requests, "CLAP_WORKER", script)
+    codes = [embedding_requests.BUSY_EXIT, 0]
+
+    def run(command, **_):
+        assert command[:4] == ["uv", "run", str(script), "textvec"]
+        with open(command[-1].removeprefix("--out="), "w") as f:
+            json.dump({"vectors": [[1.0, 2.0]]}, f)
+        return SimpleNamespace(returncode=codes.pop(0))
+
+    monkeypatch.setattr(embedding_requests.subprocess, "run", run)
+    with pytest.raises(RuntimeError, match="another audio job"):
+        embedding_requests.text_vector("warm")
+    conn = db.connect()
+    # Nothing is left queued, and no heartbeat pretends that a sidecar exists.
+    assert conn.execute("SELECT COUNT(*) FROM sound_queries").fetchone()[0] == 0
+    assert np.frombuffer(embedding_requests.text_vector("warm"), np.float32).tolist() == [1, 2]
+    assert embedding_requests.worker_status(conn)["state"] == "unknown"

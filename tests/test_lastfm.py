@@ -7,7 +7,7 @@ import json
 import pytest
 import requests
 
-from acetate import agent, genre, jobs, lastfm, similar
+from acetate import agent, genre, jobs, lastfm, lastfm_artists, similar
 from tests.conftest import add_recording
 
 KEY = "0123456789abcdef0123456789abcdef"
@@ -23,7 +23,7 @@ class Reply:
         return self.payload
 
 
-PRO_REQUIRED = Reply(403, {"error": 33, "message": "Pro Required"})
+PRO_REQUIRED = Reply(403, {"error": 33, "message": f"Pro Required: /2.0/?api_key={KEY}"})
 
 
 @pytest.fixture(autouse=True)
@@ -43,8 +43,8 @@ def answer(monkeypatch, reply) -> None:
 @pytest.mark.parametrize(
     ("reply", "kind", "text"),
     [
-        (PRO_REQUIRED, lastfm.LastfmUnavailable, "Pro Required"),
-        (Reply(200, {"error": 6, "message": "Track not found"}), lastfm.LastfmAPIError, "found"),
+        (PRO_REQUIRED, lastfm.LastfmUnavailable, "Pro subscription"),
+        (Reply(200, {"error": 6, "message": f"No {KEY}"}), lastfm.LastfmAPIError, "No <key>"),
         (Reply(502), lastfm.LastfmAPIError, "HTTP 502"),
         (requests.ConnectionError(f"/2.0/?api_key={KEY}"), lastfm.LastfmAPIError, "Connection"),
     ],
@@ -63,7 +63,7 @@ def test_similar_tracks_uses_saved_results_when_the_key_is_refused(monkeypatch, 
     add_recording(conn, seed, "Seed", "One", "t1")
     add_recording(conn, other, "Other", "Two", "t2")
     before = json.loads(agent.run_similar(conn, {"query": "Seed - One"}))
-    assert before["collaborative_error"] == "Pro Required"
+    assert "Pro subscription" in before["collaborative_error"]
 
     conn.execute(
         "INSERT INTO lastfm_similar VALUES(?, 'Other', 'Two', ?, 0.8, '2026-11-01')", (seed, other)
@@ -74,7 +74,9 @@ def test_similar_tracks_uses_saved_results_when_the_key_is_refused(monkeypatch, 
     assert [(r["artist"], r["in_library"], r["as_of"]) for r in found["collaborative"]] == [
         ("Other", True, "2026-11-01")
     ]
-    monkeypatch.delenv("LASTFM_API_KEY")
+    # Without a key, nothing may be sent at all.
+    answer(monkeypatch, AssertionError("must not call Last.fm"))
+    monkeypatch.setenv("LASTFM_API_KEY", "")
     assert similar.collaborative(conn, "Seed", "One")[0]["title"] == "Two"
 
 
@@ -90,9 +92,17 @@ def test_backfill_reports_a_refused_key_even_with_nothing_to_tag(monkeypatch, tm
 def test_a_refused_key_stops_tagging_instead_of_failing_every_track(monkeypatch, conn) -> None:
     answer(monkeypatch, PRO_REQUIRED)
     rows = [{"track_id": f"t{i}", "artist_name": "A", "track_name": str(i)} for i in range(3)]
-    with pytest.raises(lastfm.LastfmUnavailable):
-        genre._run_tagging(conn, rows)
-    assert conn.execute("SELECT COUNT(*) FROM lastfm_tag_runs").fetchone()[0] == 1
+    add_recording(conn, "a", "A", "0", "t0")
+    for _ in range(3):
+        for harvest in (
+            lambda: genre._run_tagging(conn, rows),
+            lambda: similar.cache_lastfm(conn),
+            lambda: lastfm_artists.harvest(conn, pause_s=0),
+        ):
+            with pytest.raises(lastfm.LastfmUnavailable):
+                harvest()
+    for table in ("lastfm_tag_runs", "lastfm_track_runs", "lastfm_artist_cache"):
+        assert [r[0] for r in conn.execute(f"SELECT attempts FROM {table}")] == [0]
 
 
 def test_a_seed_can_be_named_without_the_dash(conn) -> None:

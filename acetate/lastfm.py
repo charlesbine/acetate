@@ -25,9 +25,12 @@ class LastfmUnavailable(LastfmAPIError):
     """Last.fm refuses this API key, so every other call would fail as well."""
 
 
-# 10 invalid key, 26 suspended key, 33 key owner has no Pro subscription
-# (required for everything but scrobbling since 2026-12-01).
-KEY_REFUSED = frozenset({10, 26, 33})
+KEY_REFUSED = {
+    10: "Last.fm says the API key is invalid",
+    26: "Last.fm suspended the API key",
+    # Required for everything but scrobbling since 2026-12-01.
+    33: "Last.fm requires the API key's owner to have a Pro subscription",
+}
 
 
 @dataclass(frozen=True)
@@ -38,7 +41,10 @@ class TagLookup:
 
 
 def _call(method: str, **params) -> dict:
-    params.update(method=method, api_key=os.environ["LASTFM_API_KEY"], format="json", autocorrect=1)
+    key = os.environ.get("LASTFM_API_KEY")
+    if not key:
+        raise LastfmUnavailable("LASTFM_API_KEY is not set")
+    params.update(method=method, api_key=key, format="json", autocorrect=1)
     # requests puts the full URL, API key included, in its messages, and callers
     # log, store and show errors. Never let one of those exceptions through.
     try:
@@ -53,8 +59,10 @@ def _call(method: str, **params) -> dict:
         payload = None
     if isinstance(payload, dict) and payload.get("error") is not None:
         code = int(payload["error"])
-        error = LastfmUnavailable if code in KEY_REFUSED else LastfmAPIError
-        raise error(str(payload.get("message") or f"Last.fm API error {code}"), code)
+        if code in KEY_REFUSED:
+            raise LastfmUnavailable(KEY_REFUSED[code], code)
+        message = str(payload.get("message") or f"Last.fm API error {code}")
+        raise LastfmAPIError(message.replace(key, "<key>"), code)
     if not resp.ok or not isinstance(payload, dict):
         raise LastfmAPIError(f"Last.fm returned HTTP {resp.status_code} without usable data")
     return payload

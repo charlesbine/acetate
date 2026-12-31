@@ -288,7 +288,14 @@ def cache_lastfm(
                     )
                 counts["fetched"] += 1
             except lastfm.LastfmUnavailable:
-                raise  # no recording can succeed; do not spend their attempts
+                # No recording can succeed, so this was not a fair attempt.
+                conn.execute(
+                    "UPDATE lastfm_track_runs SET attempts=attempts-1 "
+                    "WHERE recording_key=? AND surface=?",
+                    (rec["recording_key"], surface),
+                )
+                conn.commit()
+                raise
             except lastfm.LastfmAPIError as exc:
                 if exc.code == 6:
                     _finish_run(
@@ -325,7 +332,7 @@ def collaborative(conn: sqlite3.Connection, artist: str, title: str, limit: int 
     as_of = None
     try:
         matches = lastfm.track_similar(artist, title, limit=limit)
-    except (KeyError, lastfm.LastfmAPIError):  # KeyError: no API key configured
+    except lastfm.LastfmAPIError:
         saved = conn.execute(
             "SELECT sim_artist, sim_title, match, updated_at FROM lastfm_similar "
             "WHERE recording_key=? ORDER BY match DESC LIMIT ?",

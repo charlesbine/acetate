@@ -121,7 +121,7 @@ Guardrails enforced in Python and SQLite for on-demand requests:
 
 `GET /healthz` says the web app and database are up. `GET /healthz/jobs` says the background work
 is succeeding: it returns `503` and names the problem when the scheduler or embedding sidecar has
-stopped, a job keeps failing (for example because Spotify revoked the login or Last.fm refuses the
+stopped, the play poll stops reporting, a job keeps failing (for example because Spotify revoked the login or Last.fm refuses the
 key), or the last sound search failed. Point an alert at both. Neither needs a login, so probe them
 from inside the Docker network. A probe that accepts the login page's `401` proves nothing.
 
