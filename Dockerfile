@@ -26,11 +26,15 @@ RUN pip install --no-cache-dir uv
 # second sync installs just the acetate package itself (near-instant). Copying
 # the source before a single sync — as this did until 2026-07-30 — meant every
 # one-line change re-downloaded and rebuilt all 54 packages on every deploy.
+#
+# Any non-empty ACETATE_YTMUSIC adds the optional YouTube Music library. Both syncs
+# need the flag: the second would otherwise uninstall it.
+ARG ACETATE_YTMUSIC=""
 COPY pyproject.toml uv.lock* README.md ./
-RUN uv sync --no-dev --frozen --no-install-project
+RUN uv sync --no-dev --frozen --no-install-project ${ACETATE_YTMUSIC:+--extra ytmusic}
 COPY --from=reranker /build/target/release/acetate-rerank /usr/local/bin/
 COPY acetate ./acetate
-RUN uv sync --no-dev --frozen
+RUN uv sync --no-dev --frozen ${ACETATE_YTMUSIC:+--extra ytmusic}
 
 # Put the synced venv on PATH and call binaries directly. We deliberately avoid
 # `uv run` at runtime: it re-syncs the *dev* group on every startup, which would

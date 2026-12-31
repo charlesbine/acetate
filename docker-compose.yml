@@ -2,7 +2,11 @@
 # data/ volume (SQLite DB + cached Spotify token). Secrets come from .env.
 services:
   app:
-    build: .
+    build:
+      context: .
+      args:
+        # Set to 1 in .env, then rebuild, to include YouTube Music radio discovery.
+        ACETATE_YTMUSIC: ${ACETATE_YTMUSIC:-}
     image: acetate:local
     env_file: .env
     environment:
