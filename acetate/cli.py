@@ -618,6 +618,8 @@ def similar_to(
         )
         t.add_row(f"{s['artist']} — {s['title']}", f"{s['score']:.2f}", mark)
     console.print(t if collab else "[yellow]Last.fm returned no similar tracks.[/]")
+    if collab and "as_of" in collab[0]:
+        console.print(f"[yellow]Last.fm is unavailable; saved on {collab[0]['as_of'][:10]}.[/]")
 
 
 @similar_app.command("cache")

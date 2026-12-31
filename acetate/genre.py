@@ -294,6 +294,8 @@ def _run_tagging(
         attempts = _start_tag_run(conn, t["track_id"])
         try:
             lookup = lastfm.best_tags_result(t["artist_name"], t["track_name"])
+        except lastfm.LastfmUnavailable:
+            raise  # no track can succeed; do not spend their attempts
         except requests.RequestException as exc:
             status = "error" if attempts >= MAX_ATTEMPTS else "pending"
             _finish_tag_run(conn, t["track_id"], status, error=str(exc))

@@ -8,7 +8,7 @@ then read from SQLite through the chat agent's query-only connection.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from . import db
@@ -152,6 +152,50 @@ def scheduler_status(conn, now: datetime | None = None) -> dict[str, Any]:
         "last_poll_status": last_poll["status"] if last_poll else None,
         "jobs": jobs,
     }
+
+
+def _run_failed(row) -> bool:
+    """A failed run, or one that finished but recorded an error from one of its steps."""
+    if row["status"] != "ok":
+        return True
+    return any(
+        isinstance(step, dict) and isinstance(step.get("error"), str)
+        for step in _json_dict(row["result"]).values()
+    )
+
+
+def problems(conn, now: datetime | None = None) -> list[str]:
+    """What monitoring should alert on. Names the failing part, never the raw error."""
+    from . import embedding_requests
+
+    now = now or datetime.now(timezone.utc)
+    scheduler = scheduler_status(conn, now)
+    found = []
+    if scheduler["state"] != "running":
+        found.append(f"scheduler is {scheduler['state']}")
+    for job in (item["job"] for item in scheduler["jobs"]):
+        runs = conn.execute(
+            "SELECT status, result, started_at FROM job_run WHERE job=? ORDER BY id DESC LIMIT 3",
+            (job,),
+        ).fetchall()
+        if not runs or not _run_failed(runs[0]):
+            continue
+        # One failure of a frequent job is often a passing network error. For a
+        # daily job it means a whole day without a result.
+        good = next((_as_utc(run["started_at"]) for run in runs if not _run_failed(run)), None)
+        if good is None or now - good > timedelta(hours=25):
+            found.append(f"job {job} keeps failing")
+    # "unknown" means the optional sidecar was never set up.
+    if (state := embedding_requests.worker_status(conn)["state"]) in ("stale", "stopped"):
+        found.append(f"embedding sidecar is {state}")
+    search = conn.execute(
+        "SELECT status, updated_at FROM sound_queries "
+        "WHERE status IN ('available','error') ORDER BY updated_at DESC LIMIT 1"
+    ).fetchone()
+    if search and search["status"] == "error":
+        if now - _as_utc(search["updated_at"]) < timedelta(hours=24):
+            found.append("the last sound search failed")
+    return found
 
 
 def _job_status(conn, recent_limit: int) -> dict[str, Any]:

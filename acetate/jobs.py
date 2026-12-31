@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import threading
 import time
 from contextlib import closing, contextmanager
@@ -15,7 +16,7 @@ from datetime import date
 
 from loguru import logger
 
-from . import auth, db, genre, playlists, snapshot
+from . import auth, db, genre, lastfm, playlists, snapshot
 
 
 def _client():
@@ -157,7 +158,13 @@ def run_monthly(month: str | None = None, top_limit: int = 50) -> dict:
 
 
 def run_backfill(batch: int = 2000) -> dict:
-    """Tag a chunk of the library's genres via Last.fm (resumable)."""
+    """Tag a chunk of the library's genres via Last.fm (resumable).
+
+    Checks the API key first: with nothing left to tag, a refused key would
+    otherwise go unnoticed while every live Last.fm lookup fails."""
+    if not os.environ.get("LASTFM_API_KEY"):
+        return {"skipped": "LASTFM_API_KEY is not set"}
+    lastfm.check()
     with closing(db.connect()) as conn:
         db.init_db(conn)
         res = genre.tag_backfill(conn, batch=batch)

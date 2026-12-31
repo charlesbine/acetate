@@ -604,6 +604,17 @@ CREATE TABLE IF NOT EXISTS embedding_requests (
 CREATE INDEX IF NOT EXISTS idx_embedding_requests_queue
     ON embedding_requests(status, requested_at, id);
 
+-- Descriptions typed into sound search, and their CLAP text vectors. The sidecar
+-- fills in the vector; repeating a search reuses it.
+CREATE TABLE IF NOT EXISTS sound_queries (
+    text         TEXT PRIMARY KEY,
+    status       TEXT NOT NULL CHECK(status IN ('queued','running','available','error')),
+    vector       BLOB,
+    error        TEXT,
+    requested_at TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+
 -- First content rerank: provenance blended with top-k affinity to the user's
 -- high-signal library in EffNet, CLAP, and Discogs-style spaces.
 CREATE TABLE IF NOT EXISTS candidate_rerank (

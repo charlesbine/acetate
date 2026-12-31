@@ -99,7 +99,7 @@ Spotify Web API + GDPR Export ──► acetate (CLI + APScheduler)
 
 - **Python 3.12+** and [`uv`](https://docs.astral.sh/uv/)
 - A **Spotify account** (to register your own personal Spotify Developer app)
-- Optional: a free [Last.fm API key](https://www.last.fm/api/account/create) (genre tags & co-listening similarity) and an [OpenRouter API key](https://openrouter.ai/) (Chat agent)
+- Optional: a [Last.fm API key](https://www.last.fm/api/account/create) from an account with Last.fm Pro (genre tags & co-listening similarity) and an [OpenRouter API key](https://openrouter.ai/) (Chat agent)
 
 ### 2. Register Your Spotify Developer App
 

@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import subprocess
+import sys
+import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 from . import canon, db
 
@@ -18,6 +22,9 @@ MAX_TRACKS = 5
 MAX_PENDING = 20
 MAX_ATTEMPTS = 3
 STAGE_TIMEOUT = 600
+MAX_SOUND_QUERIES = 5
+SOUND_WAIT = 120
+LOCAL_WORKER = Path(__file__).parent.parent / "scripts" / "embed_loop.py"
 
 
 class PreviewUnavailable(LookupError):
@@ -313,3 +320,56 @@ def prepare_audio(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
     conn.commit()
     if state != "fetched":
         raise PreviewUnavailable("source_not_covered: no matching preview is available")
+
+
+def text_vector(text: str, *, wait: float = SOUND_WAIT) -> bytes:
+    """The CLAP vector for a sound description, computed by the sidecar on first use."""
+    text = " ".join(text.split())
+    if not 1 <= len(text) <= 300:
+        raise RuntimeError("describe the sound in 1–300 characters")
+    conn = db.connect(cache_kib=2048)
+    try:
+        lookup = "SELECT status, vector, error FROM sound_queries WHERE text=?"
+        row = conn.execute(lookup, (text,)).fetchone()
+        if row is None or row["status"] != "available":
+            sidecar = worker_status(conn)["state"] not in ("unknown", "stale", "stopped")
+            if not sidecar and not LOCAL_WORKER.exists():
+                raise RuntimeError("the audio embedding sidecar is not running")
+            now = db.utcnow()
+            conn.execute("BEGIN IMMEDIATE")
+            waiting = conn.execute(
+                "SELECT COUNT(*) FROM sound_queries "
+                "WHERE status IN ('queued','running') AND text<>?",
+                (text,),
+            ).fetchone()[0]
+            if waiting >= MAX_SOUND_QUERIES:
+                conn.rollback()
+                raise RuntimeError("too many sound searches are waiting; try again shortly")
+            conn.execute(
+                "INSERT INTO sound_queries(text,status,requested_at,updated_at) "
+                "VALUES(?,'queued',?,?) ON CONFLICT(text) DO UPDATE SET status='queued',"
+                "error=NULL,requested_at=excluded.requested_at,updated_at=excluded.updated_at "
+                "WHERE sound_queries.status='error'",
+                (text, now, now),
+            )
+            conn.commit()
+            if not sidecar:  # a source checkout can run the worker itself, through uv
+                subprocess.run(
+                    [sys.executable, str(LOCAL_WORKER), "--once", "--local"],
+                    stdout=subprocess.DEVNULL,
+                    timeout=STAGE_TIMEOUT,
+                )
+        deadline = time.monotonic() + wait
+        while True:
+            row = conn.execute(lookup, (text,)).fetchone()
+            if row["status"] == "available":
+                return row["vector"]
+            if row["status"] == "error":
+                raise RuntimeError(f"sound search failed: {row['error']}")
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    "the audio sidecar is busy; this search stays queued, so try it again in a minute"
+                )
+            time.sleep(1)
+    finally:
+        conn.close()

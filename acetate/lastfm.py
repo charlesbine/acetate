@@ -21,6 +21,15 @@ class LastfmAPIError(requests.RequestException):
         self.code = code
 
 
+class LastfmUnavailable(LastfmAPIError):
+    """Last.fm refuses this API key, so every other call would fail as well."""
+
+
+# 10 invalid key, 26 suspended key, 33 key owner has no Pro subscription
+# (required for everything but scrobbling since 2026-12-01).
+KEY_REFUSED = frozenset({10, 26, 33})
+
+
 @dataclass(frozen=True)
 class TagLookup:
     tags: list[tuple[str, int]]
@@ -30,17 +39,30 @@ class TagLookup:
 
 def _call(method: str, **params) -> dict:
     params.update(method=method, api_key=os.environ["LASTFM_API_KEY"], format="json", autocorrect=1)
-    resp = requests.get(
-        API_ROOT, params=params, timeout=15, headers={"User-Agent": "acetate/0.2 (personal)"}
-    )
-    resp.raise_for_status()
-    payload = resp.json()
-    if isinstance(payload, dict) and payload.get("error") is not None:
-        raise LastfmAPIError(
-            str(payload.get("message") or f"Last.fm API error {payload['error']}"),
-            int(payload["error"]),
+    # requests puts the full URL, API key included, in its messages, and callers
+    # log, store and show errors. Never let one of those exceptions through.
+    try:
+        resp = requests.get(
+            API_ROOT, params=params, timeout=15, headers={"User-Agent": "acetate/0.2 (personal)"}
         )
+    except requests.RequestException as exc:
+        raise LastfmAPIError(f"Last.fm request failed: {type(exc).__name__}") from None
+    try:
+        payload = resp.json()
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict) and payload.get("error") is not None:
+        code = int(payload["error"])
+        error = LastfmUnavailable if code in KEY_REFUSED else LastfmAPIError
+        raise error(str(payload.get("message") or f"Last.fm API error {code}"), code)
+    if not resp.ok or not isinstance(payload, dict):
+        raise LastfmAPIError(f"Last.fm returned HTTP {resp.status_code} without usable data")
     return payload
+
+
+def check() -> None:
+    """Raise unless Last.fm still answers this API key."""
+    _call("track.getsimilar", artist="Cher", track="Believe", limit=1)
 
 
 def _tags(payload: dict) -> list[tuple[str, int]]:

@@ -90,6 +90,10 @@ docker compose --profile embeddings up -d --build
 docker compose logs -f embed
 ```
 
+Searching by a described sound also needs this sidecar: the app queues the text, the sidecar
+turns it into a vector, and the app compares it with the library. The first search for a phrase
+takes as long as loading the model; repeats are immediate.
+
 The `embed` service shares `./data` (database, preview audio, downloaded weights, and
 lock files), caps CPU usage (`cpus: "2.0"` in `docker-compose.yml`), and requires no
 API credentials. On first run it downloads model weights into `data/models/`. Note that
@@ -113,7 +117,19 @@ Guardrails enforced in Python and SQLite for on-demand requests:
 - Background cadence is tuned with `EMBED_SLEEP` (default `900` seconds), `EMBED_BATCH`,
   `EMBED_CLAP_BATCH`, and `EMBED_CLAP_MICROBATCH`.
 
-## 5. Optional: resource caps for `scheduler`
+## 5. Monitoring
+
+`GET /healthz` says the web app and database are up. `GET /healthz/jobs` says the background work
+is succeeding: it returns `503` and names the problem when the scheduler or embedding sidecar has
+stopped, a job keeps failing (for example because Spotify revoked the login or Last.fm refuses the
+key), or the last sound search failed. Point an alert at both. Neither needs a login, so probe them
+from inside the Docker network. A probe that accepts the login page's `401` proves nothing.
+
+Since December 2026 Last.fm only answers API keys whose owner has a Pro subscription. Without one,
+leave `LASTFM_API_KEY` empty: genre tagging stops, similar tracks come from the results already
+saved, and monitoring stays quiet.
+
+## 6. Optional: resource caps for `scheduler`
 
 On small multi-tenant boxes, you can cap the scheduler's CPU share in `docker-compose.yml`
 or a `docker-compose.override.yml`:
@@ -130,7 +146,7 @@ Or apply a live limit without restarting:
 docker update --cpus 1 acetate-scheduler-1
 ```
 
-## 6. Schedule (UTC; override in `docker-compose.yml` → `scheduler` environment)
+## 7. Schedule (UTC; override in `docker-compose.yml` → `scheduler` environment)
 
 | Job | Cadence | Default | Env var |
 |-----|---------|---------|---------|
@@ -146,7 +162,7 @@ docker update --cpus 1 acetate-scheduler-1
 before `monthly`/`gems`, which group through it. Polling every 15 minutes reads up to 50
 tracks per call (200 plays/hour capacity), avoiding dropped plays in normal listening.
 
-## 7. Updating
+## 8. Updating
 
 Pull `main` and rebuild the Compose stack on your server:
 
@@ -169,7 +185,7 @@ Host acetate
 > Want hands-off pull-based updates? Add a `systemd` timer on the server that runs
 > `git fetch && git pull --ff-only && docker compose up -d --build` periodically.
 
-## 8. Reconciling workstation and server databases
+## 9. Reconciling workstation and server databases
 
 If you run heavy embedding compute on a laptop/desktop and run the always-on poller on a
 server, **do not overwrite `data/acetate.db` on the server**. The two copies have

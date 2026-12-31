@@ -8,11 +8,14 @@ The local flag launches the existing PEP-723 worker environments through uv.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
+from array import array
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -110,6 +113,45 @@ def process_one(conn, *, local: bool = False) -> bool:
     return True
 
 
+def process_sound_query(conn, *, local: bool = False) -> bool:
+    """Turn the oldest waiting sound description into its CLAP text vector."""
+    row = conn.execute(
+        "SELECT text FROM sound_queries WHERE status='queued' ORDER BY requested_at LIMIT 1"
+    ).fetchone()
+    if row is None:
+        return False
+    text = row["text"]
+
+    def finish(status: str, vector: bytes | None = None, error: str | None = None) -> None:
+        conn.execute(
+            "UPDATE sound_queries SET status=?,vector=?,error=?,updated_at=? WHERE text=?",
+            (status, vector, error, db.utcnow(), text),
+        )
+        conn.commit()
+
+    finish("running")
+    heartbeat(conn, "running")
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "vector.json"
+            result = run_stage(
+                worker_command(
+                    "clap_worker.py", "textvec", f"--prompt={text}", f"--out={out}", local=local
+                )
+            )
+            if result == BUSY_EXIT:
+                finish("queued")
+            elif result:
+                finish("error", error=f"CLAP worker failed (exit {result})")
+            else:
+                vector = json.loads(out.read_text())["vectors"][0]
+                finish("available", vector=array("f", vector).tobytes())
+    except Exception as exc:
+        finish("error", error=f"{type(exc).__name__}: {exc}"[:300])
+    heartbeat(conn, "idle")
+    return True
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="Serve at most one request, then exit.")
@@ -131,12 +173,20 @@ def main() -> int:
             "updated_at=? WHERE status='running'",
             (db.utcnow(),),
         )
+        conn.execute(
+            "UPDATE sound_queries SET status='error',error='worker interrupted; search again', "
+            "updated_at=? WHERE status='running'",
+            (db.utcnow(),),
+        )
         conn.commit()
         next_backfill = 0.0
         try:
             while True:
                 heartbeat(conn, "idle")
-                worked = process_one(conn, local=args.local)
+                # Someone is waiting on a sound search, so it goes first.
+                worked = process_sound_query(conn, local=args.local) or process_one(
+                    conn, local=args.local
+                )
                 if args.once:
                     return 0
                 if not worked and time.monotonic() >= next_backfill:
@@ -165,7 +215,8 @@ def main() -> int:
                         # Honor requests arriving during a background stage before
                         # starting the next model. Models never reside together.
                         if conn.execute(
-                            "SELECT 1 FROM embedding_requests WHERE status='queued' LIMIT 1"
+                            "SELECT 1 FROM embedding_requests WHERE status='queued' UNION ALL "
+                            "SELECT 1 FROM sound_queries WHERE status='queued' LIMIT 1"
                         ).fetchone():
                             break
                     next_backfill = time.monotonic() + max(

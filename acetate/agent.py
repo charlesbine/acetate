@@ -396,40 +396,15 @@ def tools_for(can_admin: bool) -> list[dict]:
     return workflows.agent_tools(can_admin=can_admin)
 
 
-def run_sound_search(args: dict) -> str:
-    """search_by_sound handler: shells out to the CLAP worker's own uv env (torch
-    can't live in the app env). Degrades gracefully where that env can't exist
-    (e.g. the slim deploy image has no uv) — the agent gets a clear error."""
-    import subprocess
-    from pathlib import Path
+def run_sound_search(conn, args: dict) -> str:
+    """search_by_sound handler. The agent gets a clear error when CLAP is unreachable."""
+    from . import similar
 
-    k = min(int(args.get("k") or 15), 30)
-    script = Path(__file__).parent.parent / "scripts" / "clap_worker.py"
+    text, k = str(args.get("description") or ""), min(int(args.get("k") or 15), 30)
     try:
-        proc = subprocess.run(
-            [
-                "uv",
-                "run",
-                str(script),
-                "query",
-                "--text",
-                str(args.get("description") or ""),
-                f"--k={k}",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=180,
-        )
-        line = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else ""
-        json.loads(line)  # validate before handing to the model
-        return line[:6000]
-    except Exception as exc:
-        return json.dumps(
-            {
-                "error": "sound search unavailable on this host "
-                f"(needs the local CLAP env): {str(exc)[:150]}"
-            }
-        )
+        return json.dumps({"query": text, "results": similar.sound_search(conn, text, k)})[:6000]
+    except RuntimeError as exc:
+        return json.dumps({"error": f"sound search unavailable: {exc}"})
 
 
 def run_similar(conn, args: dict) -> str:
@@ -480,6 +455,8 @@ def run_similar(conn, args: dict) -> str:
         out["sonic_error"] = str(exc)[:200]
     try:
         out["collaborative"] = similar.collaborative(conn, seed["artist"], seed["title"], limit=k)
+        if out["collaborative"] and "as_of" in out["collaborative"][0]:
+            out["collaborative_note"] = "Last.fm is unavailable; these are saved results (as_of)"
     except Exception as exc:
         out["collaborative_error"] = str(exc)[:200]
     return json.dumps(out)[:6000]
@@ -600,7 +577,7 @@ def exec_tool(
     elif name == "similar_tracks":
         out = run_similar(conn, args)
     elif name == "search_by_sound":
-        out = run_sound_search(args)
+        out = run_sound_search(conn, args)
     elif name == "discover_artists":
         from . import artist_discovery
 

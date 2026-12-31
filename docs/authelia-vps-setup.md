@@ -137,8 +137,8 @@ local bypass on the VPS.
    interface. A client able to reach it could otherwise manufacture identity headers.
 3. Strip/overwrite client-supplied `Remote-*` headers. Only values returned by
    Authelia's forward-auth response may reach Acetate.
-4. Protect the whole hostname with forward-auth. `/healthz` is the sole app-level
-   exception so the internal Docker health check works; it contains no private data.
+4. Protect the whole hostname with forward-auth. `/healthz` and `/healthz/jobs`
+   are the only app-level exceptions, for internal health checks; they contain no private data.
 5. Preserve the existing localhost Docker port binding in `docker-compose.yml`.
 
 ## Verification
