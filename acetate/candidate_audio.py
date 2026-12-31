@@ -15,7 +15,6 @@ from .audio import USER_AGENT
 from .storage import StoragePressure, require_space
 
 MAX_ATTEMPTS = 3
-MIN_PREVIEW_BYTES = 10_000
 WORKERS = 4
 PARKED_403_PATTERN = "%403 Client Error:%Forbidden%"
 
@@ -60,20 +59,13 @@ def _store_preview(
     content: bytes,
     content_type: str | None,
 ) -> tuple[str, int, str]:
-    media_type = (content_type or "").partition(";")[0].strip().lower()
-    if media_type and not (
-        media_type.startswith("audio/") or media_type == "application/octet-stream"
-    ):
-        raise ValueError(f"unexpected preview content type: {media_type}")
-    if len(content) < MIN_PREVIEW_BYTES:
-        raise ValueError(f"preview too small ({len(content)} bytes)")
+    audio.require_audio(content, content_type)
     if not _looks_like_mp3(content):
         raise ValueError("preview is not recognizable MP3 data")
 
     key_hash = hashlib.sha1(candidate_key.encode()).hexdigest()
     rel = f"audio/candidates/{key_hash[:2]}/{key_hash}.mp3"
     destination = data_root / rel
-    require_space(data_root)
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix(".mp3.part")
     temporary.write_bytes(content)
@@ -375,6 +367,7 @@ def fetch_previews(
     def job(row: sqlite3.Row):
         preview_url = None
         try:
+            require_space(data_root)
             current = refresh(str(row["external_id"]))
             if current is None:
                 raise ProviderMissError(f"Deezer track {row['external_id']} no longer exists")

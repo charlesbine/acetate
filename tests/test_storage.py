@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
-from acetate import audio, candidate_audio, cli, db, embedding_requests, storage, web
+from acetate import audio, candidate_audio, cli, db, storage, web
 from tests.conftest import add_embedding, add_recording, cluster_vector
 from tests.test_embedding_requests import load_script
 
@@ -63,7 +63,7 @@ def queue(conn, key):
     conn.commit()
 
 
-def serve(monkeypatch, content=BYTES):
+def serve(monkeypatch, content=BYTES, content_type="audio/mpeg"):
     """Answer Deezer and iTunes lookups, and return the URLs that were requested."""
     seen = []
 
@@ -77,12 +77,17 @@ def serve(monkeypatch, content=BYTES):
     monkeypatch.setattr(
         audio.requests,
         "get",
-        lambda *a, **k: SimpleNamespace(content=content, raise_for_status=lambda: None),
+        lambda *a, **k: SimpleNamespace(
+            content=content, headers={"Content-Type": content_type}, raise_for_status=lambda: None
+        ),
     )
     return seen
 
 
-def test_cleanup_removes_only_finished_idle_clips_and_keeps_every_record(conn, tmp_path) -> None:
+def test_cleanup_removes_only_finished_idle_clips_and_keeps_every_record(
+    conn, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("ACETATE_PREVIEW_CACHE_BYTES", "0")
     complete = clip(conn, "complete")
     unfinished = clip(conn, "unfinished", storage.MODELS[:2])
     requested = clip(conn, "requested")
@@ -93,7 +98,7 @@ def test_cleanup_removes_only_finished_idle_clips_and_keeps_every_record(conn, t
     unknown.write_bytes(BYTES)
     vectors = conn.execute("SELECT count(*) FROM embeddings").fetchone()[0]
 
-    result = storage.prune_previews(conn, tmp_path, budget=0)
+    result = storage.prune_previews(conn, tmp_path)
 
     assert result["removed_files"] == 1
     assert result["removed_bytes"] == result["unknown_bytes"] == len(BYTES)
@@ -134,19 +139,27 @@ def test_playing_an_evicted_clip_downloads_it_again(conn, monkeypatch, source) -
     assert [p.name for p in path.parent.iterdir()] == [path.name]
 
 
-def test_playing_a_cached_clip_keeps_it_through_the_next_cleanup(conn, tmp_path) -> None:
+def test_playing_a_cached_clip_keeps_it_through_the_next_cleanup(
+    conn, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("ACETATE_PREVIEW_CACHE_BYTES", "0")
     path = clip(conn, "played")
     url = f"/preview/{path.parent.name}/{path.name}"
     assert TestClient(web.app).get(url).status_code == 200
-    assert storage.prune_previews(conn, tmp_path, budget=0)["removed_files"] == 0
+    assert storage.prune_previews(conn, tmp_path)["removed_files"] == 0
 
 
-def test_playback_errors_are_temporary_and_unknown_clips_are_missing(conn, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "bad", [(b"stub", "audio/mpeg"), (b"<html>" * 3000, "text/html; charset=utf-8")]
+)
+def test_playback_errors_are_temporary_and_unknown_clips_are_missing(
+    conn, monkeypatch, bad
+) -> None:
     client = TestClient(web.app)
     assert client.get(f"/preview/00/{'0' * 40}.mp3").status_code == 404
     path = clip(conn, "broken")
     path.unlink()
-    serve(monkeypatch, content=b"error page")
+    serve(monkeypatch, *bad)
     response = client.get(f"/preview/{path.parent.name}/{path.name}")
     assert response.status_code == 503 and response.headers["Retry-After"] == "60"
     assert not path.exists()
@@ -169,24 +182,39 @@ def test_low_space_plays_cached_clips_and_spends_no_attempts(conn, tmp_path, mon
     assert conn.execute("SELECT sum(attempts) FROM audio_cache").fetchone()[0] == 0
 
 
-def test_low_space_stops_candidate_downloads_before_any_provider_call(conn, monkeypatch) -> None:
-    monkeypatch.setenv("ACETATE_MIN_FREE_BYTES", str(2**80))
-    monkeypatch.setattr(candidate_audio, "_candidate_rows", lambda *a, **k: [object()])
-    with pytest.raises(storage.StoragePressure):
-        candidate_audio.fetch_previews(conn, refresh=no_network, download=no_network)
+def test_space_running_out_mid_batch_spends_no_candidate_attempts(conn, monkeypatch) -> None:
+    row = {"external_id": "1", "candidate_key": "c", "preview_url": None}
+    monkeypatch.setattr(candidate_audio, "_candidate_rows", lambda *a, **k: [row, row])
+    free = iter([1, 0, 0])  # enough for the check before the batch, then none
+    monkeypatch.setenv("ACETATE_MIN_FREE_BYTES", "1")
+    monkeypatch.setattr(storage.shutil, "disk_usage", lambda _: SimpleNamespace(free=next(free)))
+    counts = candidate_audio.fetch_previews(
+        conn, refresh=no_network, download=no_network, workers=1
+    )
+    assert counts["deferred"] == 2 and counts["error"] == 0
+    with pytest.raises(StopIteration):
+        next(free)
 
 
 def test_low_space_does_not_use_up_a_requested_tracks_attempts(conn, monkeypatch) -> None:
     add_recording(conn, "wanted", "Artist", "Track", "wanted")
     queue(conn, "wanted")
-
-    def paused(*args, **kwargs):
-        raise storage.StoragePressure("Preview downloads paused")
-
-    monkeypatch.setattr(embedding_requests, "prepare_audio", paused)
+    monkeypatch.setenv("ACETATE_MIN_FREE_BYTES", str(2**80))
     assert load_script("embed_loop").process_one(conn)
     row = conn.execute("SELECT status,attempts,error FROM embedding_requests").fetchone()
-    assert tuple(row) == ("error", 0, "Preview downloads paused")
+    assert tuple(row)[:2] == ("error", 0) and "paused" in row["error"]
+
+
+@pytest.mark.parametrize("value", ["2GiB", "-1"])
+def test_a_bad_limit_deletes_nothing_and_pauses_downloads(conn, tmp_path, monkeypatch, value):
+    path = clip(conn, "safe")
+    monkeypatch.setenv("ACETATE_PREVIEW_CACHE_BYTES", value)
+    with pytest.raises(OSError, match="whole number of bytes"):  # the sidecar's loop survives this
+        storage.prune_previews(conn, tmp_path)
+    assert path.exists()
+    monkeypatch.setenv("ACETATE_MIN_FREE_BYTES", value)
+    with pytest.raises(storage.StoragePressure, match="whole number of bytes"):
+        storage.require_space(tmp_path)
 
 
 @pytest.mark.parametrize("error", [None, sqlite3.OperationalError("database is locked")])

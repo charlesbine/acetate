@@ -5,7 +5,7 @@ import sqlite3
 
 import requests
 
-from acetate import candidate_audio, candidates, db
+from acetate import audio, candidate_audio, candidates, db
 
 
 def _conn(tmp_path) -> sqlite3.Connection:
@@ -50,7 +50,7 @@ def _resolved_candidate(
 
 
 def _mp3() -> bytes:
-    return b"ID3" + b"\x00" * candidate_audio.MIN_PREVIEW_BYTES
+    return b"ID3" + b"\x00" * audio.MIN_PREVIEW_BYTES
 
 
 def _refresh(preview_url: str = "https://example.test/preview.mp3"):

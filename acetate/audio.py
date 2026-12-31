@@ -51,6 +51,7 @@ _itunes_lock = threading.Lock()
 # many seconds of Spotify's (radio edits / remasters differ by much more).
 DURATION_TOLERANCE_S = 5
 
+MIN_PREVIEW_BYTES = 10_000  # a real 30s clip is ~500 KB
 MAX_ATTEMPTS = 3  # transient-error retries before a row is parked as 'error'
 EMBED_MODELS = ("discogs-effnet", "discogs400", "clap-music")
 
@@ -171,7 +172,6 @@ def _download(preview_url: str, recording_key: str) -> tuple[str, Path]:
     h = hashlib.sha1(recording_key.encode()).hexdigest()
     rel = f"audio/previews/{h[:2]}/{h}.mp3"
     dest = db.db_path().parent / rel
-    require_space(db.db_path().parent)
     dest.parent.mkdir(parents=True, exist_ok=True)
     resp = requests.get(preview_url, timeout=30, headers=USER_AGENT)
     resp.raise_for_status()
@@ -179,6 +179,17 @@ def _download(preview_url: str, recording_key: str) -> tuple[str, Path]:
         raise ValueError(f"preview too small ({len(resp.content)} bytes)")
     dest.write_bytes(resp.content)
     return rel, dest
+
+
+def require_audio(content: bytes, content_type: str | None) -> None:
+    """Refuse error pages and stubs that a provider served with a success status."""
+    media_type = (content_type or "").partition(";")[0].strip().lower()
+    if media_type and not (
+        media_type.startswith("audio/") or media_type == "application/octet-stream"
+    ):
+        raise ValueError(f"unexpected preview content type: {media_type}")
+    if len(content) < MIN_PREVIEW_BYTES:
+        raise ValueError(f"preview too small ({len(content)} bytes)")
 
 
 def refill_preview(conn: sqlite3.Connection, relative: str) -> Path | None:
@@ -213,8 +224,7 @@ def refill_preview(conn: sqlite3.Connection, relative: str) -> Path | None:
         return None
     response = requests.get(url, timeout=30, headers=USER_AGENT)
     response.raise_for_status()
-    if len(response.content) < 10_000:
-        raise ValueError(f"preview too small ({len(response.content)} bytes)")
+    require_audio(response.content, response.headers.get("Content-Type"))
     dest.parent.mkdir(parents=True, exist_ok=True)
     # A unique temporary name keeps two simultaneous plays from sharing a partial file.
     temporary = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}")
@@ -268,6 +278,7 @@ def _fetch_one(
     Returns (status, source, source_id, duration_s, rel_path).
     require_identity keeps artist/title checks even when a duration is known.
     """
+    require_space(db.db_path().parent)  # before any provider call can fail and cost an attempt
     artist, title = rec["artist"] or "", rec["title"] or ""
     duration_ms = rec["duration_ms"]
 
@@ -330,11 +341,6 @@ def fetch_pending(
             return rec, None, e
 
     counts = {"queued_new": added, "fetched": 0, "miss": 0, "error": 0}
-    try:
-        require_space(db.db_path().parent)
-    except StoragePressure:  # no provider calls or attempts while downloads are paused
-        counts["deferred"] = len(todo)
-        todo = []
     with ThreadPoolExecutor(max_workers=WORKERS) as ex:
         for i, (rec, result, exc) in enumerate(ex.map(_job, todo)):
             if isinstance(exc, StoragePressure):

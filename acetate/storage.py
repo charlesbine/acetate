@@ -16,8 +16,16 @@ class StoragePressure(OSError):
     """Retry later without spending a provider's failure budget."""
 
 
+def _limit(name: str, default: int) -> int:
+    """Read a byte limit. A typo pauses the work instead of deleting or failing tracks."""
+    value = os.environ.get(name) or str(default)
+    if not value.isdecimal():
+        raise StoragePressure(f"{name} must be a whole number of bytes, not {value!r}")
+    return int(value)
+
+
 def require_space(root: Path) -> None:
-    reserve = int(os.environ.get("ACETATE_MIN_FREE_BYTES") or 10 * 1024**3)
+    reserve = _limit("ACETATE_MIN_FREE_BYTES", 10 * 1024**3)
     if shutil.disk_usage(root).free < reserve:
         raise StoragePressure(
             "Preview downloads paused: less than the configured disk reserve is free"
@@ -81,10 +89,9 @@ def preview_plan(
     }
 
 
-def prune_previews(conn: sqlite3.Connection, root: Path, *, budget: int | None = None) -> dict:
+def prune_previews(conn: sqlite3.Connection, root: Path) -> dict:
     """Evict down to the budget. The caller must hold the "requests" slot."""
-    if budget is None:
-        budget = int(os.environ.get("ACETATE_PREVIEW_CACHE_BYTES") or 2 * 1024**3)
+    budget = _limit("ACETATE_PREVIEW_CACHE_BYTES", 2 * 1024**3)
     with slot(root) as acquired:
         if not acquired:
             raise RuntimeError("inference is busy")
