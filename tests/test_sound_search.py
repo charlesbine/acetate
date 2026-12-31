@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from acetate import agent, db, embedding_requests, similar
+from acetate import agent, canon, db, embedding_requests, similar
 from tests.conftest import add_embedding, add_recording, cluster_vector
 from tests.test_embedding_requests import load_script
 
@@ -139,13 +139,36 @@ def test_a_checkout_without_the_sidecar_runs_the_worker_directly(path, monkeypat
     assert embedding_requests.worker_status(conn)["state"] == "unknown"
 
 
-def test_one_shot_runs_leave_no_heartbeat(path, monkeypatch) -> None:
+def test_one_shot_runs_finish_their_request_without_a_heartbeat(path, monkeypatch) -> None:
     loop = load_script("embed_loop")
-    conn = db.connect()
+    other = db.connect()  # sees only what the one-shot run has committed
+    key = canon.recording_key("Techno", "Song")
+    add_recording(other, key, "Techno", "Song", "t9")
+    clip = path.parent / "clip.mp3"
+    clip.touch()
+    other.execute(
+        "INSERT INTO audio_cache(recording_key,status,path) VALUES(?,'fetched',?)", (key, clip.name)
+    )
+    for model in ("discogs-effnet", "discogs400"):
+        add_embedding(other, key, cluster_vector(0), model)
+    other.commit()
+    embedding_requests.enqueue(["Techno - Song"], requested_by="test")
+    status = "SELECT status FROM embedding_requests"
+    seen = []
+
+    def run_stage(command):
+        # Workers open their own connection, so the controller must not hold a write.
+        seen.append(other.execute(status).fetchone()[0])
+        add_embedding(other, key, cluster_vector(0), "clap-music")
+        other.commit()
+        return 0
+
+    monkeypatch.setattr(loop, "run_stage", run_stage)
     monkeypatch.setattr("sys.argv", ["embed_loop.py", "--once", "--local"])
     assert loop.main() == 0
-    loop.heartbeat(conn, "running")  # what process_one does mid-request
-    assert embedding_requests.worker_status(conn)["state"] == "unknown"
+    assert seen == ["running"]
+    assert other.execute(status).fetchone()[0] == "available"
+    assert embedding_requests.worker_status(other)["state"] == "unknown"
 
 
 def test_a_local_controller_uses_the_isolated_worker_environment(path, monkeypatch) -> None:

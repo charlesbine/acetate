@@ -28,13 +28,13 @@ one_shot = False
 
 
 def heartbeat(conn, state: str) -> None:
-    if one_shot:
-        return
-    conn.execute(
-        "INSERT INTO kv_state(key,value,updated_at) VALUES('embedding_worker',?,?) "
-        "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-        (state, db.utcnow()),
-    )
+    """Publish the worker's state, and commit the request changes made alongside it."""
+    if not one_shot:
+        conn.execute(
+            "INSERT INTO kv_state(key,value,updated_at) VALUES('embedding_worker',?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+            (state, db.utcnow()),
+        )
     conn.commit()
 
 
