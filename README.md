@@ -43,6 +43,11 @@ Your entire library projected into a 3D Three.js point cloud (`UMAP` + `HDBSCAN`
 
 An OpenRouter-backed streaming agent equipped with read-only SQL (`mode=ro` + single-`SELECT` guard), DuckDB statistical analysis, sonic & collaborative similarity, CLAP sound search, and human-in-the-loop **playlist proposals**. Approve a proposal in place to save it as a fixed Curated Playlist or an auto-refreshing Smart Playlist. Shared **Library Memory** keeps naming conventions and curation preferences across threads, while rolling model-aware context compaction keeps long sessions fast.
 
+The chat picker defaults to GLM 5.2. DeepSeek V4 Flash is the budget option, and
+GPT-6.2 Sol handles more demanding chats. The premium options are GPT-6.3 Astra
+and GPT-6.2 Sol (Fast), which prefers OpenAI's Fast endpoint when available.
+The Fast endpoint lists double Sol's standard token rates.
+
 ![Acetate Chat agent with playlist proposal](docs/showcase/chat.png)
 
 ### Playlists, Smart Rules, Health & Filing
