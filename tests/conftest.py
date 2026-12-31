@@ -26,6 +26,12 @@ def cluster_vector(axis: int, wobble: float = 0.0, seed: int = 0) -> np.ndarray:
     return v / np.linalg.norm(v)
 
 
+@pytest.fixture(autouse=True)
+def ignore_host_disk_space(monkeypatch) -> None:
+    """Downloads pause on a nearly full disk; tests must not depend on this one."""
+    monkeypatch.setenv("ACETATE_MIN_FREE_BYTES", "0")
+
+
 def add_recording(
     conn: sqlite3.Connection,
     key: str,

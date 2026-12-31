@@ -201,9 +201,7 @@ def refill_preview(conn: sqlite3.Connection, relative: str) -> Path | None:
         with file_lock(root):
             os.utime(dest)  # recently played clips survive the next cache sweep
         return dest
-    except FileNotFoundError:
-        pass
-    except PermissionError:
+    except OSError:  # evicted, or a file system that can't record the play
         if dest.is_file():
             return dest
     row = conn.execute(

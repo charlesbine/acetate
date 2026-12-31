@@ -23,7 +23,6 @@ BYTES = b"ID3" + b"x" * 12_000
 @pytest.fixture
 def conn(tmp_path, monkeypatch):
     monkeypatch.setenv("ACETATE_DB", str(tmp_path / "a.db"))
-    monkeypatch.setenv("ACETATE_MIN_FREE_BYTES", "0")
     monkeypatch.setattr(audio, "_get_json", no_network)
     monkeypatch.setattr(audio.requests, "get", no_network)
     conn = db.connect()
