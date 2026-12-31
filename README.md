@@ -249,7 +249,7 @@ uv run scripts/capture_showcase.py
 - **Bring your own Spotify app:** You register and operate your own personal Spotify Developer application under [Spotify's Developer Terms](https://developer.spotify.com/terms).
 - **Local-first archive:** Listening history, library snapshots, and embeddings stay in your local SQLite database (`data/acetate.db`).
 - **Optional Chat & LLM providers:** When Chat is enabled, only the query context and tool results needed to answer your question are sent to your configured LLM provider (OpenRouter by default, or any OpenAI-compatible endpoint such as local Ollama or LiteLLM via `ACETATE_LLM_BASE_URL`).
-- **Audio previews & optional discovery:** 30-second previews are fetched from public Deezer / iTunes endpoints for local embedding and in-app playback. Optional YouTube Music radio discovery uses the unofficial `ytmusicapi` extra (`uv sync --extra ytmusic`) and is disabled unless explicitly installed.
+- **Audio previews & optional discovery:** 30-second previews are fetched from public Deezer / iTunes endpoints for local embedding and in-app playback. Optional YouTube Music radio discovery uses the unofficial `ytmusicapi` extra (`uv sync --extra ytmusic`, or `ACETATE_YTMUSIC=1` in `.env` for Docker builds) and is disabled unless explicitly installed.
 
 ---
 
