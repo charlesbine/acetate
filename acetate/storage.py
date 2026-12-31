@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import shutil
 import sqlite3
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from .embedding_guard import slot
@@ -30,6 +32,15 @@ def require_space(root: Path) -> None:
         raise StoragePressure(
             "Preview downloads paused: less than the configured disk reserve is free"
         )
+
+
+@contextmanager
+def file_lock(root: Path):
+    """Keep playback and cleanup off the same clip. Held for one touch or delete,
+    never while streaming or downloading."""
+    with (root / ".preview-cache.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # released on close
+        yield
 
 
 def preview_plan(
@@ -101,10 +112,11 @@ def prune_previews(conn: sqlite3.Connection, root: Path) -> dict:
             plan = preview_plan(conn, root, budget=budget)
             files = removed = 0
             for rel, mtime in plan.pop("remove"):
-                stat = (root / rel).stat()
-                if stat.st_mtime != mtime:  # played or replaced since the plan
-                    continue
-                (root / rel).unlink()
+                with file_lock(root):
+                    stat = (root / rel).stat()
+                    if stat.st_mtime != mtime:  # played or replaced since the plan
+                        continue
+                    (root / rel).unlink()
                 files += 1
                 removed += stat.st_size
             return {**plan, "removed_files": files, "removed_bytes": removed}

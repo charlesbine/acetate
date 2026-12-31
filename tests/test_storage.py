@@ -6,6 +6,7 @@ import hashlib
 import os
 import sqlite3
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -182,18 +183,90 @@ def test_low_space_plays_cached_clips_and_spends_no_attempts(conn, tmp_path, mon
     assert conn.execute("SELECT sum(attempts) FROM audio_cache").fetchone()[0] == 0
 
 
-def test_space_running_out_mid_batch_spends_no_candidate_attempts(conn, monkeypatch) -> None:
+@pytest.mark.parametrize("free_checks", [0, 1])
+def test_low_space_defers_candidates_without_spending_attempts(
+    conn, monkeypatch, free_checks
+) -> None:
     row = {"external_id": "1", "candidate_key": "c", "preview_url": None}
-    monkeypatch.setattr(candidate_audio, "_candidate_rows", lambda *a, **k: [row, row])
-    free = iter([1, 0, 0])  # enough for the check before the batch, then none
+    monkeypatch.setattr(candidate_audio, "_candidate_rows", lambda *a, **k: [row] * 3)
+    monkeypatch.setattr(candidate_audio, "_record_failure", lambda *a, **k: None)
+    free = iter([1] * free_checks + [0] * 3)  # space may run out during the batch
     monkeypatch.setenv("ACETATE_MIN_FREE_BYTES", "1")
     monkeypatch.setattr(storage.shutil, "disk_usage", lambda _: SimpleNamespace(free=next(free)))
-    counts = candidate_audio.fetch_previews(
-        conn, refresh=no_network, download=no_network, workers=1
+
+    def refresh(_id):
+        raise audio.requests.RequestException("provider error")
+
+    counts = candidate_audio.fetch_previews(conn, refresh=refresh, workers=1)
+    assert (counts["deferred"], counts["error"]) == (3 - free_checks, free_checks)
+
+
+def test_the_candidate_command_reports_a_full_disk(conn, monkeypatch) -> None:
+    row = {"external_id": "1", "candidate_key": "c", "preview_url": None}
+    monkeypatch.setattr(candidate_audio, "_candidate_rows", lambda *a, **k: [row])
+    monkeypatch.setenv("ACETATE_MIN_FREE_BYTES", str(2**80))
+    result = CliRunner().invoke(cli.app, ["candidates", "fetch-previews"])
+    assert result.exit_code == 0, result.output
+    assert "1 deferred" in result.output
+
+
+def test_a_clip_played_during_cleanup_is_kept(conn, tmp_path, monkeypatch) -> None:
+    path = clip(conn, "contested")
+    relative = path.relative_to(tmp_path).as_posix()
+    monkeypatch.setenv("ACETATE_PREVIEW_CACHE_BYTES", "0")
+    plan = storage.preview_plan
+
+    def played_after_the_plan(*args, **kwargs):
+        chosen = plan(*args, **kwargs)
+        assert [rel for rel, _ in chosen["remove"]] == [relative]
+        audio.refill_preview(conn, relative)
+        return chosen
+
+    monkeypatch.setattr(storage, "preview_plan", played_after_the_plan)
+    assert storage.prune_previews(conn, tmp_path)["removed_files"] == 0
+    assert path.exists()
+
+
+def test_playback_waits_while_cleanup_decides_on_a_clip(conn, tmp_path) -> None:
+    path = clip(conn, "locked")
+    relative = path.relative_to(tmp_path).as_posix()
+    with ThreadPoolExecutor() as pool:
+        with storage.file_lock(tmp_path):
+            play = pool.submit(audio.refill_preview, conn, relative)
+            with pytest.raises(TimeoutError):
+                play.result(timeout=0.2)
+            assert path.stat().st_mtime == 1
+        assert play.result(timeout=5) == path
+
+
+def test_an_unreadable_lock_file_still_plays_and_refills(conn, tmp_path, monkeypatch) -> None:
+    path = clip(conn, "readonly")
+    lock = tmp_path / ".preview-cache.lock"
+    lock.touch(mode=0o400)
+    url = f"/preview/{path.parent.name}/{path.name}"
+    client = TestClient(web.app)
+    assert client.get(url).status_code == 200
+    path.unlink()
+    serve(monkeypatch)
+    assert client.get(url).status_code == 200
+
+
+def test_a_requested_candidates_clip_plays_from_the_library_folder(conn, monkeypatch) -> None:
+    path = clip(conn, "asked")
+    conn.execute(
+        "INSERT INTO candidate_recordings(candidate_key,artist,title,status,first_seen,"
+        "last_seen,updated_at) VALUES('cand','Artist','Track','preview','now','now','now')"
     )
-    assert counts["deferred"] == 2 and counts["error"] == 0
-    with pytest.raises(StopIteration):
-        next(free)
+    conn.execute(
+        "INSERT INTO candidate_audio(candidate_key,status,source,source_id,path,updated_at) "
+        "SELECT 'cand',status,source,source_id,path,'now' FROM audio_cache"
+    )
+    conn.execute("DELETE FROM audio_cache")
+    conn.commit()
+    path.unlink()
+    serve(monkeypatch)
+    url = web._preview_url(conn, "cand", "candidate")
+    assert TestClient(web.app).get(url).content == BYTES
 
 
 def test_low_space_does_not_use_up_a_requested_tracks_attempts(conn, monkeypatch) -> None:

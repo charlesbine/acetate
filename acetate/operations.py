@@ -158,12 +158,13 @@ def scheduler_status(conn, now: datetime | None = None) -> dict[str, Any]:
 
 
 def _run_failed(row) -> bool:
-    """A failed run, or an "ok" one where a step raised or a whole batch failed."""
+    """A failed run, or an "ok" one where a step raised, a whole batch failed, or
+    downloads were put off because the disk is nearly full."""
     if row["status"] != "ok":
         return True
     result = _json_dict(row["result"])
     return any(
-        isinstance(part.get("error"), str) or _whole_batch_failed(part)
+        isinstance(part.get("error"), str) or part.get("deferred") or _whole_batch_failed(part)
         for part in (result, *result.values())
         if isinstance(part, dict)
     )

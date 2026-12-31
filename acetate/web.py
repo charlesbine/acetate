@@ -3129,9 +3129,10 @@ def _preview_url(conn, recording_key: str, kind: str) -> str | None:
     if not row or not row["path"]:
         return None
     parts = Path(row["path"]).parts  # e.g. audio/previews/ab/<sha1>.mp3
-    if len(parts) < 2:
+    if len(parts) < 3:
         return None
-    prefix = "candidate-preview" if kind == "candidate" else "preview"
+    # A candidate's clip can sit in either folder: requested analyses use the library's.
+    prefix = "candidate-preview" if parts[-3] == "candidates" else "preview"
     return f"/{prefix}/{parts[-2]}/{parts[-1]}"
 
 

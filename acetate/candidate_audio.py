@@ -351,8 +351,6 @@ def fetch_previews(
         only_parked_403=only_parked_403,
     )
     data_root = _data_root(conn)
-    if rows:
-        require_space(data_root)  # no provider calls or attempts while downloads are paused
     download = download or _download_preview
     refresh = refresh or audio.deezer_track
     counts = {
@@ -367,7 +365,7 @@ def fetch_previews(
     def job(row: sqlite3.Row):
         preview_url = None
         try:
-            require_space(data_root)
+            require_space(data_root)  # before any provider call can fail and cost an attempt
             current = refresh(str(row["external_id"]))
             if current is None:
                 raise ProviderMissError(f"Deezer track {row['external_id']} no longer exists")

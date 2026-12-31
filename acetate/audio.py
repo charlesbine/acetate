@@ -27,7 +27,7 @@ import requests
 
 from . import db
 from .canon import _norm
-from .storage import StoragePressure, require_space
+from .storage import StoragePressure, file_lock, require_space
 
 DEEZER_API = "https://api.deezer.com"
 ITUNES_API = "https://itunes.apple.com/search"
@@ -198,12 +198,14 @@ def refill_preview(conn: sqlite3.Connection, relative: str) -> Path | None:
     root = db.db_path().parent
     dest = root / relative
     try:
-        os.utime(dest)  # recently played clips survive the next cache sweep
+        with file_lock(root):
+            os.utime(dest)  # recently played clips survive the next cache sweep
         return dest
     except FileNotFoundError:
         pass
     except PermissionError:
-        return dest
+        if dest.is_file():
+            return dest
     row = conn.execute(
         "SELECT source, source_id FROM audio_cache WHERE path=:path AND status='fetched' "
         "UNION ALL "
