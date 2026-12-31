@@ -452,6 +452,10 @@ def embed_fetch(
         f"(new in queue {res['queued_new']}, miss {res['miss']}, error {res['error']}, "
         f"remaining {res['remaining']})"
     )
+    if res.get("deferred"):
+        console.print(
+            f"[yellow]{res['deferred']} deferred[/]: free space is below ACETATE_MIN_FREE_BYTES"
+        )
 
 
 @embed_app.command("status")
@@ -1095,6 +1099,10 @@ def candidates_fetch_previews(
         f"fetched {res['fetched']}, error {res['error']}, "
         f"remaining {res['remaining']}"
     )
+    if res.get("deferred"):
+        console.print(
+            f"[yellow]{res['deferred']} deferred[/]: free space is below ACETATE_MIN_FREE_BYTES"
+        )
 
 
 @candidates_app.command("repair-preview-403s")

@@ -12,9 +12,9 @@ import requests
 
 from . import audio, db
 from .audio import USER_AGENT
+from .storage import StoragePressure, require_space
 
 MAX_ATTEMPTS = 3
-MIN_PREVIEW_BYTES = 10_000
 WORKERS = 4
 PARKED_403_PATTERN = "%403 Client Error:%Forbidden%"
 
@@ -59,13 +59,7 @@ def _store_preview(
     content: bytes,
     content_type: str | None,
 ) -> tuple[str, int, str]:
-    media_type = (content_type or "").partition(";")[0].strip().lower()
-    if media_type and not (
-        media_type.startswith("audio/") or media_type == "application/octet-stream"
-    ):
-        raise ValueError(f"unexpected preview content type: {media_type}")
-    if len(content) < MIN_PREVIEW_BYTES:
-        raise ValueError(f"preview too small ({len(content)} bytes)")
+    audio.require_audio(content, content_type)
     if not _looks_like_mp3(content):
         raise ValueError("preview is not recognizable MP3 data")
 
@@ -371,6 +365,7 @@ def fetch_previews(
     def job(row: sqlite3.Row):
         preview_url = None
         try:
+            require_space(data_root)  # before any provider call can fail and cost an attempt
             current = refresh(str(row["external_id"]))
             if current is None:
                 raise ProviderMissError(f"Deezer track {row['external_id']} no longer exists")
@@ -401,6 +396,8 @@ def fetch_previews(
                     sha256=sha256,
                 )
                 counts["fetched"] += 1
+            elif isinstance(error, StoragePressure):
+                counts["deferred"] = counts.get("deferred", 0) + 1
             elif isinstance(error, ProviderMissError):
                 _record_unavailable(conn, row, error)
                 counts["provider_miss"] += 1

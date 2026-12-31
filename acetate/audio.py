@@ -15,9 +15,11 @@ queue/ledger lives in audio_cache, ordered most-played-first.
 from __future__ import annotations
 
 import hashlib
+import os
 import sqlite3
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -25,9 +27,11 @@ import requests
 
 from . import db
 from .canon import _norm
+from .storage import StoragePressure, file_lock, require_space
 
 DEEZER_API = "https://api.deezer.com"
 ITUNES_API = "https://itunes.apple.com/search"
+ITUNES_LOOKUP = "https://itunes.apple.com/lookup"
 USER_AGENT = {"User-Agent": "acetate/0.2 (personal)"}
 
 # Deezer allows 50 requests / 5s per IP. The throttle paces *API* calls
@@ -47,6 +51,7 @@ _itunes_lock = threading.Lock()
 # many seconds of Spotify's (radio edits / remasters differ by much more).
 DURATION_TOLERANCE_S = 5
 
+MIN_PREVIEW_BYTES = 10_000  # a real 30s clip is ~500 KB
 MAX_ATTEMPTS = 3  # transient-error retries before a row is parked as 'error'
 EMBED_MODELS = ("discogs-effnet", "discogs400", "clap-music")
 
@@ -176,6 +181,61 @@ def _download(preview_url: str, recording_key: str) -> tuple[str, Path]:
     return rel, dest
 
 
+def require_audio(content: bytes, content_type: str | None) -> None:
+    """Refuse error pages and stubs that a provider served with a success status."""
+    media_type = (content_type or "").partition(";")[0].strip().lower()
+    if media_type and not (
+        media_type.startswith("audio/") or media_type == "application/octet-stream"
+    ):
+        raise ValueError(f"unexpected preview content type: {media_type}")
+    if len(content) < MIN_PREVIEW_BYTES:
+        raise ValueError(f"preview too small ({len(content)} bytes)")
+
+
+def refill_preview(conn: sqlite3.Connection, relative: str) -> Path | None:
+    """Return a cached clip, downloading it again if it was evicted. Only paths
+    already in a ledger are fetched; this never creates a ledger row."""
+    root = db.db_path().parent
+    dest = root / relative
+    try:
+        with file_lock(root):
+            os.utime(dest)  # recently played clips survive the next cache sweep
+        return dest
+    except OSError:  # evicted, or a file system that can't record the play
+        if dest.is_file():
+            return dest
+    row = conn.execute(
+        "SELECT source, source_id FROM audio_cache WHERE path=:path AND status='fetched' "
+        "UNION ALL "
+        "SELECT source, source_id FROM candidate_audio WHERE path=:path AND status='fetched' "
+        "LIMIT 1",
+        {"path": relative},
+    ).fetchone()
+    if row is None or not str(row["source_id"] or "").isdigit():
+        return None
+    require_space(root)
+    if (row["source"] or "").startswith("deezer"):
+        url = (deezer_track(str(row["source_id"])) or {}).get("preview")
+    else:
+        data = _get_json(ITUNES_LOOKUP, id=row["source_id"])
+        hits = data.get("results") if isinstance(data, dict) else None
+        url = hits[0].get("previewUrl") if hits else None
+    if not url:
+        return None
+    response = requests.get(url, timeout=30, headers=USER_AGENT)
+    response.raise_for_status()
+    require_audio(response.content, response.headers.get("Content-Type"))
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    # A unique temporary name keeps two simultaneous plays from sharing a partial file.
+    temporary = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}")
+    try:
+        temporary.write_bytes(response.content)
+        temporary.replace(dest)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return dest
+
+
 def _universe(conn: sqlite3.Connection, min_plays: int):
     """The embedding universe: liked ∪ ≥min_plays recordings, with the best
     ISRC/duration available among each recording's member track ids."""
@@ -218,6 +278,7 @@ def _fetch_one(
     Returns (status, source, source_id, duration_s, rel_path).
     require_identity keeps artist/title checks even when a duration is known.
     """
+    require_space(db.db_path().parent)  # before any provider call can fail and cost an attempt
     artist, title = rec["artist"] or "", rec["title"] or ""
     duration_ms = rec["duration_ms"]
 
@@ -282,6 +343,9 @@ def fetch_pending(
     counts = {"queued_new": added, "fetched": 0, "miss": 0, "error": 0}
     with ThreadPoolExecutor(max_workers=WORKERS) as ex:
         for i, (rec, result, exc) in enumerate(ex.map(_job, todo)):
+            if isinstance(exc, StoragePressure):
+                counts["deferred"] = counts.get("deferred", 0) + 1
+                continue
             if exc is None:
                 status, source, source_id, duration_s, rel = result
                 conn.execute(

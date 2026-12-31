@@ -29,7 +29,8 @@ COPY scripts/embed_worker.py scripts/clap_worker.py scripts/embed_loop.py ./scri
 COPY scripts/embed_loop.sh /usr/local/bin/embed-loop
 RUN chmod +x /usr/local/bin/embed-loop
 COPY acetate/__init__.py acetate/schema.sql acetate/db.py acetate/canon.py \
-     acetate/audio.py acetate/embedding_requests.py acetate/embedding_guard.py ./acetate/
+     acetate/audio.py acetate/embedding_requests.py acetate/embedding_guard.py \
+     acetate/storage.py ./acetate/
 
 # EffNet work per pass; CLAP drains a larger work batch through bounded
 # inference microbatches, then exits to release model memory before sleeping.

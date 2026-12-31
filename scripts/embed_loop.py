@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -20,6 +21,7 @@ sys.path.insert(0, str(REPO))
 
 from acetate import db, embedding_requests as requests  # noqa: E402
 from acetate.embedding_guard import BUSY_EXIT, slot  # noqa: E402
+from acetate.storage import StoragePressure, prune_previews  # noqa: E402
 
 
 # Set by --once. The app reads the heartbeat as "a sidecar is here to serve the
@@ -103,6 +105,10 @@ def process_one(conn, *, local: bool = False) -> bool:
             raise RuntimeError(
                 "embedding worker finished with missing vectors; inspect the track ledgers"
             )
+    except StoragePressure as exc:
+        # The track did nothing wrong, so a full disk must not use up its attempts.
+        state, error = "error", str(exc)
+        conn.execute("UPDATE embedding_requests SET attempts=attempts-1 WHERE id=?", (row["id"],))
     except requests.PreviewUnavailable as exc:
         state, error = "source_not_covered", str(exc)
     except subprocess.TimeoutExpired:
@@ -178,6 +184,7 @@ def main() -> int:
         )
         conn.commit()
         next_backfill = 0.0
+        next_cleanup = 0.0
         try:
             while True:
                 heartbeat(conn, "idle")
@@ -186,6 +193,13 @@ def main() -> int:
                 worked = worked or process_one(conn, local=args.local)
                 if args.once:
                     return 0
+                if not worked and time.monotonic() >= next_cleanup:
+                    try:
+                        result = prune_previews(conn, db.db_path().parent)
+                        print(f"preview cache cleanup: {result}", flush=True)
+                    except (RuntimeError, OSError, sqlite3.Error) as exc:
+                        print(f"preview cache cleanup deferred: {exc}", flush=True)
+                    next_cleanup = time.monotonic() + 3600
                 if not worked and time.monotonic() >= next_backfill:
                     commands = [
                         worker_command(

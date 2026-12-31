@@ -315,6 +315,8 @@ def main() -> int:
         render_clap_map(conn, args.clap_map, OUT / "clap-space.png")
         return 0
     rec = find_track(conn, args.track)
+    if not (DATA / rec["path"]).is_file():
+        sys.exit("The preview cache evicted this clip. Play the track in Acetate, then retry.")
 
     render_spectrogram_pair(DATA / rec["path"], OUT / "spectrogram-pair.png")
     render_zoom_pair(DATA / rec["path"], OUT / "spectrogram-zoom.png", start_s=args.zoom_start)

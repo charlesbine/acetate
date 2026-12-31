@@ -69,6 +69,13 @@ def test_a_batch_where_everything_failed_counts(healthy) -> None:
     assert operations.problems(healthy) == ["job candidate_prep keeps failing"]
 
 
+def test_downloads_paused_by_a_full_disk_count(healthy) -> None:
+    for hours in (4, 2, 0):
+        result = {"preview": {"seen": 9, "deferred": 9, "error": 0}}
+        run(healthy, "candidate_prep", "ok", ago(hours=hours), result)
+    assert operations.problems(healthy) == ["job candidate_prep keeps failing"]
+
+
 def test_a_poll_that_stops_reporting_counts_after_startup_grace(healthy) -> None:
     def snapshot(started: str) -> None:
         value = {"state": "running", "recorded_at": NOW.isoformat(), "started_at": started}
