@@ -52,6 +52,8 @@ services:
       MKL_NUM_THREADS: "2"
       TF_NUM_INTRAOP_THREADS: "2"
       TF_NUM_INTEROP_THREADS: "1"
+      ACETATE_PREVIEW_CACHE_BYTES: ${ACETATE_PREVIEW_CACHE_BYTES:-}
+      ACETATE_MIN_FREE_BYTES: ${ACETATE_MIN_FREE_BYTES:-}
     volumes:
       - ./data:/app/data
     cpus: "2.0"

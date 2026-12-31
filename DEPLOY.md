@@ -100,6 +100,14 @@ API credentials. On first run it downloads model weights into `data/models/`. No
 Essentia/MTG weights (`discogs-effnet` and `genre_discogs400`) are licensed
 **CC BY-NC-ND 4.0** (personal / non-commercial use only).
 
+Once an hour the sidecar trims `data/audio` toward **2 GiB**. It deletes the oldest preview clips
+that every model has finished with, and keeps the vectors, clips played or downloaded in the last
+24 hours, and files it doesn't recognize. Playing a deleted clip downloads it again from Deezer or
+iTunes, unless the provider has removed it. Without the sidecar nothing is trimmed.
+
+Preview downloads pause while the disk has less than **10 GiB** free, without using up retries.
+Change either limit in `.env` with `ACETATE_PREVIEW_CACHE_BYTES` and `ACETATE_MIN_FREE_BYTES`.
+
 For one-off local processing on a workstation using the isolated PEP-723 script envs:
 
 ```sh

@@ -15,9 +15,11 @@ queue/ledger lives in audio_cache, ordered most-played-first.
 from __future__ import annotations
 
 import hashlib
+import os
 import sqlite3
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -25,9 +27,11 @@ import requests
 
 from . import db
 from .canon import _norm
+from .storage import StoragePressure, require_space
 
 DEEZER_API = "https://api.deezer.com"
 ITUNES_API = "https://itunes.apple.com/search"
+ITUNES_LOOKUP = "https://itunes.apple.com/lookup"
 USER_AGENT = {"User-Agent": "acetate/0.2 (personal)"}
 
 # Deezer allows 50 requests / 5s per IP. The throttle paces *API* calls
@@ -167,6 +171,7 @@ def _download(preview_url: str, recording_key: str) -> tuple[str, Path]:
     h = hashlib.sha1(recording_key.encode()).hexdigest()
     rel = f"audio/previews/{h[:2]}/{h}.mp3"
     dest = db.db_path().parent / rel
+    require_space(db.db_path().parent)
     dest.parent.mkdir(parents=True, exist_ok=True)
     resp = requests.get(preview_url, timeout=30, headers=USER_AGENT)
     resp.raise_for_status()
@@ -174,6 +179,51 @@ def _download(preview_url: str, recording_key: str) -> tuple[str, Path]:
         raise ValueError(f"preview too small ({len(resp.content)} bytes)")
     dest.write_bytes(resp.content)
     return rel, dest
+
+
+def refill_preview(conn: sqlite3.Connection, relative: str) -> Path | None:
+    """Return a cached clip, downloading it again if it was evicted. Only paths
+    already in a ledger are fetched; this never creates a ledger row."""
+    root = db.db_path().parent
+    dest = root / relative
+    try:
+        os.utime(dest)  # recently played clips survive the next cache sweep
+        return dest
+    except FileNotFoundError:
+        pass
+    except PermissionError:
+        return dest
+    row = conn.execute(
+        "SELECT source, source_id FROM audio_cache WHERE path=:path AND status='fetched' "
+        "UNION ALL "
+        "SELECT source, source_id FROM candidate_audio WHERE path=:path AND status='fetched' "
+        "LIMIT 1",
+        {"path": relative},
+    ).fetchone()
+    if row is None or not str(row["source_id"] or "").isdigit():
+        return None
+    require_space(root)
+    if (row["source"] or "").startswith("deezer"):
+        url = (deezer_track(str(row["source_id"])) or {}).get("preview")
+    else:
+        data = _get_json(ITUNES_LOOKUP, id=row["source_id"])
+        hits = data.get("results") if isinstance(data, dict) else None
+        url = hits[0].get("previewUrl") if hits else None
+    if not url:
+        return None
+    response = requests.get(url, timeout=30, headers=USER_AGENT)
+    response.raise_for_status()
+    if len(response.content) < 10_000:
+        raise ValueError(f"preview too small ({len(response.content)} bytes)")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    # A unique temporary name keeps two simultaneous plays from sharing a partial file.
+    temporary = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}")
+    try:
+        temporary.write_bytes(response.content)
+        temporary.replace(dest)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return dest
 
 
 def _universe(conn: sqlite3.Connection, min_plays: int):
@@ -280,8 +330,16 @@ def fetch_pending(
             return rec, None, e
 
     counts = {"queued_new": added, "fetched": 0, "miss": 0, "error": 0}
+    try:
+        require_space(db.db_path().parent)
+    except StoragePressure:  # no provider calls or attempts while downloads are paused
+        counts["deferred"] = len(todo)
+        todo = []
     with ThreadPoolExecutor(max_workers=WORKERS) as ex:
         for i, (rec, result, exc) in enumerate(ex.map(_job, todo)):
+            if isinstance(exc, StoragePressure):
+                counts["deferred"] = counts.get("deferred", 0) + 1
+                continue
             if exc is None:
                 status, source, source_id, duration_s, rel = result
                 conn.execute(

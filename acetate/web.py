@@ -2782,15 +2782,33 @@ _PREVIEW_RE = re.compile(r"^[0-9a-f]{2}$")
 _PREVIEW_NAME_RE = re.compile(r"^[0-9a-f]{40}\.mp3$")
 
 
+def _clip_response(relative: str) -> FileResponse:
+    """Serve a preview clip, downloading it again if the cache evicted it."""
+    import requests
+
+    from .audio import refill_preview
+
+    try:
+        with closing(db.connect()) as conn:
+            path = refill_preview(conn, relative)
+    except (requests.RequestException, OSError, ValueError) as exc:
+        logger.warning("preview {} unavailable: {}", relative, exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Preview temporarily unavailable",
+            headers={"Retry-After": "60"},
+        ) from None
+    if path is None:
+        raise HTTPException(status_code=404)
+    return FileResponse(path, media_type="audio/mpeg")
+
+
 @app.get("/preview/{h2}/{name}")
 def preview_clip(h2: str, name: str) -> FileResponse:
     """Serve a cached 30s preview clip (click-to-play in Hyperspace)."""
     if not (_PREVIEW_RE.match(h2) and _PREVIEW_NAME_RE.match(name)):
         raise HTTPException(status_code=404)
-    path = db.db_path().parent / "audio" / "previews" / h2 / name
-    if not path.is_file():
-        raise HTTPException(status_code=404)
-    return FileResponse(path, media_type="audio/mpeg")
+    return _clip_response(f"audio/previews/{h2}/{name}")
 
 
 @app.post("/run/{name}", response_class=HTMLResponse)
@@ -3357,10 +3375,7 @@ def candidate_preview_clip(h2: str, name: str) -> FileResponse:
     """Serve a cached candidate preview clip (review-queue listening)."""
     if not (_PREVIEW_RE.match(h2) and _CAND_PREVIEW_NAME_RE.match(name)):
         raise HTTPException(status_code=404)
-    path = db.db_path().parent / "audio" / "candidates" / h2 / name
-    if not path.is_file():
-        raise HTTPException(status_code=404)
-    return FileResponse(path, media_type="audio/mpeg")
+    return _clip_response(f"audio/candidates/{h2}/{name}")
 
 
 def _saved_playlist_url(sid: int) -> str:

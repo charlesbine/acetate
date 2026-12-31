@@ -12,6 +12,7 @@ import requests
 
 from . import audio, db
 from .audio import USER_AGENT
+from .storage import StoragePressure, require_space
 
 MAX_ATTEMPTS = 3
 MIN_PREVIEW_BYTES = 10_000
@@ -72,6 +73,7 @@ def _store_preview(
     key_hash = hashlib.sha1(candidate_key.encode()).hexdigest()
     rel = f"audio/candidates/{key_hash[:2]}/{key_hash}.mp3"
     destination = data_root / rel
+    require_space(data_root)
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix(".mp3.part")
     temporary.write_bytes(content)
@@ -357,6 +359,8 @@ def fetch_previews(
         only_parked_403=only_parked_403,
     )
     data_root = _data_root(conn)
+    if rows:
+        require_space(data_root)  # no provider calls or attempts while downloads are paused
     download = download or _download_preview
     refresh = refresh or audio.deezer_track
     counts = {
@@ -401,6 +405,8 @@ def fetch_previews(
                     sha256=sha256,
                 )
                 counts["fetched"] += 1
+            elif isinstance(error, StoragePressure):
+                counts["deferred"] = counts.get("deferred", 0) + 1
             elif isinstance(error, ProviderMissError):
                 _record_unavailable(conn, row, error)
                 counts["provider_miss"] += 1
