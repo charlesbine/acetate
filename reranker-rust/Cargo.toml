@@ -1,0 +1,19 @@
+[package]
+name = "acetate-rerank"
+version = "0.1.0"
+edition = "2021"
+description = "Ranks acetate's outside-library candidates"
+license = "MIT"
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+sha2 = "0.11.3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

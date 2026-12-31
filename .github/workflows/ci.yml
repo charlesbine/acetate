@@ -34,6 +34,17 @@ jobs:
       - name: Format check (ruff format)
         run: uv run ruff format --check .
 
+      - name: Reranker (fmt, clippy, test, build)
+        working-directory: reranker-rust
+        env:
+          RUSTUP_TOOLCHAIN: "1.93" # same as the Dockerfile
+        run: |
+          rustup toolchain install 1.93 --profile minimal --component clippy,rustfmt
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --release --locked
+
       - name: Test (pytest)
         env:
           ACETATE_DB: ${{ runner.temp }}/acetate-ci.db

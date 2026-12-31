@@ -1,5 +1,12 @@
 # syntax=docker/dockerfile:1
-FROM python:3.12-slim
+# The candidate reranker is a Rust binary. Same Debian release as the final image,
+# so its glibc is never newer than the one it runs against.
+FROM rust:1.93-slim-trixie AS reranker
+WORKDIR /build
+COPY reranker-rust ./
+RUN cargo build --release --locked
+
+FROM python:3.12-slim-trixie
 
 ENV PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
@@ -21,6 +28,7 @@ RUN pip install --no-cache-dir uv
 # one-line change re-downloaded and rebuilt all 54 packages on every deploy.
 COPY pyproject.toml uv.lock* README.md ./
 RUN uv sync --no-dev --frozen --no-install-project
+COPY --from=reranker /build/target/release/acetate-rerank /usr/local/bin/
 COPY acetate ./acetate
 RUN uv sync --no-dev --frozen
 
