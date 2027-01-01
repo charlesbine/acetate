@@ -44,80 +44,27 @@ _OUTPUT_LIMIT_ERROR = (
 # that case. Empty by default, so talking to OpenRouter directly is unchanged.
 MODEL_PREFIX = os.environ.get("ACETATE_LLM_MODEL_PREFIX", "")
 
-# Backend allowlist — the only models the chat dropdown may select (no arbitrary slugs
-# from the client). Every base model advertised both `tools` and `tool_choice` in OpenRouter's
-# catalog when checked on 2026-07-23. `:nitro` sorts dynamically by throughput; provider-pinned
-# entries use OpenRouter's `provider.only` contract when the route itself matters.
-# Group order = dropdown order; MODELS[0] = default.
-#
-# Default = GLM 5.2, chosen on 2026-07-30 from Artificial Analysis v4.1 figures for
-# the tradeoff this chat actually makes: multi-tool turns over a big system prompt,
-# streamed to someone watching. Against the previous default (DeepSeek V4 Flash):
-# intelligence 51.1 vs 40.3, agentic 43.1 vs 31.1, ~14s vs ~51s to first answer,
-# 157 vs 112 tok/s, at $0.90 vs $0.06 per 1M blended. Smarter and faster models
-# exist in this list — Kimi K3 (57.1) and GPT-5.6 Terra (55.0) — but both answer
-# far too slowly for interactive use (64s and 158s to first token).
+# Backend allowlist and picker order. The first entry is the default unless
+# ACETATE_LLM_MODEL selects another allowlisted entry.
 MODEL_GROUPS = [
     {
-        "label": "Recommended",
+        "label": "Everyday",
         "models": [
             {"slug": "z-ai/glm-5.2", "label": "GLM 5.2"},
-            {"slug": "deepseek/deepseek-v4-flash", "label": "DeepSeek V4 Flash"},
-            {"slug": "openai/gpt-5.6-luna", "label": "GPT-5.6 Luna"},
-            {"slug": "openai/gpt-5.6-terra", "label": "GPT-5.6 Terra"},
-            {"slug": "anthropic/claude-sonnet-5", "label": "Claude Sonnet 5"},
-            {"slug": "google/gemini-3.5-flash", "label": "Gemini 3.5 Flash"},
-            {"slug": "x-ai/grok-4.5", "label": "Grok 4.5"},
-            {"slug": "minimax/minimax-m3", "label": "MiniMax M3"},
-            {"slug": "xiaomi/mimo-v2.5-pro", "label": "MiMo V2.5 Pro"},
-            {"slug": "qwen/qwen3.7-max", "label": "Qwen 3.7 Max"},
+            {"slug": "deepseek/deepseek-v4-flash", "label": "DeepSeek V4 Flash (Budget)"},
+            {"slug": "openai/gpt-6.2-sol", "label": "GPT-6.2 Sol"},
         ],
     },
     {
-        "label": "High-speed routes",
+        "label": "Premium",
         "models": [
-            {"slug": "minimax/minimax-m2.7:nitro", "label": "MiniMax M2.7 (Nitro)"},
             {
-                "id": "openai/gpt-oss-120b@cerebras",
-                "slug": "openai/gpt-oss-120b",
-                "label": "GPT-OSS 120B (Cerebras)",
-                "provider": {"only": ["cerebras"]},
+                "id": "openai/gpt-6.2-sol@fast",
+                "slug": "openai/gpt-6.2-sol",
+                "label": "GPT-6.2 Sol (Fast)",
+                "provider": {"order": ["openai/fast"]},
             },
-            {"slug": "openai/gpt-oss-120b:nitro", "label": "GPT-OSS 120B (Nitro route)"},
-            {
-                "id": "z-ai/glm-4.7@cerebras",
-                "slug": "z-ai/glm-4.7",
-                "label": "GLM 4.7 (Cerebras)",
-                "provider": {"only": ["cerebras"]},
-            },
-            {"slug": "google/gemini-3.6-flash", "label": "Gemini 3.6 Flash"},
-            {"slug": "google/gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash Lite"},
-            {"slug": "inception/mercury-2", "label": "Mercury 2"},
-            {"slug": "openai/gpt-oss-20b:nitro", "label": "GPT-OSS 20B (Nitro)"},
-        ],
-    },
-    {
-        "label": "Flagship & frontier",
-        "models": [
-            {"slug": "openai/gpt-5.6-luna-pro", "label": "GPT-5.6 Luna Pro"},
-            {"slug": "openai/gpt-5.6-terra-pro", "label": "GPT-5.6 Terra Pro"},
-            {"slug": "openai/gpt-5.6-sol-pro", "label": "GPT-5.6 Sol Pro"},
-            {"slug": "openai/gpt-5.6-sol", "label": "GPT-5.6 Sol"},
-            {"slug": "anthropic/claude-fable-5", "label": "Claude Fable 5"},
-            {"slug": "anthropic/claude-opus-4.8", "label": "Claude Opus 4.8"},
-            {"slug": "moonshotai/kimi-k3", "label": "Kimi K3"},
-            {"slug": "thinkingmachines/inkling", "label": "Inkling"},
-            {"slug": "meta/muse-spark-1.1", "label": "Muse Spark 1.1"},
-        ],
-    },
-    {
-        "label": "Value & experimental",
-        "models": [
-            {"slug": "openrouter/auto-beta", "label": "OpenRouter Auto (Beta)"},
-            {"slug": "meituan/longcat-2.0", "label": "LongCat 2.0"},
-            {"slug": "deepseek/deepseek-v4-pro", "label": "DeepSeek V4 Pro"},
-            {"slug": "minimax/minimax-m2.5", "label": "MiniMax M2.5"},
-            {"slug": "google/gemma-4-31b-it", "label": "Gemma 4 31B"},
+            {"slug": "openai/gpt-6.3-astra", "label": "GPT-6.3 Astra"},
         ],
     },
 ]
@@ -125,7 +72,7 @@ MODELS = [model for group in MODEL_GROUPS for model in group["models"]]
 
 
 def model_id(model: dict) -> str:
-    """Stable picker value; provider-pinned variants need an id beyond the model slug."""
+    """Stable picker value; routing variants need an id beyond the model slug."""
     return model.get("id", model["slug"])
 
 
@@ -162,7 +109,7 @@ def wire_model(selection: str) -> str:
     """The model name as sent upstream.
 
     Kept separate from `resolve_model` on purpose: the picker selection is the
-    public identity that round-trips through the client. Provider-pinned choices
+    public identity that round-trips through the client. Routing variants
     resolve to their canonical slug here, and a gateway prefix is applied only
     at this call boundary.
     """
