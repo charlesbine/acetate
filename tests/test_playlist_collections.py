@@ -118,10 +118,18 @@ def test_publish_endpoint_can_retry_a_provider_failure(collection, conn, monkeyp
     assert "data-publish=" in page.text
     assert ">open ↗</a>" not in page.text
 
+    detail = client.get(f"/playlists/saved/{curated}")
+    assert f'data-publish="/curated/{curated}/publish">Retry publish' in detail.text
+    assert "Open in Spotify" not in detail.text
+    assert "Saved fixed selection" in detail.text
+
     monkeypatch.setattr(sp, "playlist_replace_items", replace)
     assert client.post(f"/curated/{curated}/publish").status_code == 200
     assert smart.get(conn, curated)["published_at"]
     assert len(sp.created) == 1
+    published = client.get(f"/playlists/saved/{curated}")
+    assert "data-publish=" not in published.text
+    assert f"https://open.spotify.com/playlist/{sp.created[0]['id']}" in published.text
 
 
 @pytest.mark.parametrize("groups", ["friends", "acetate-query"])
@@ -131,6 +139,7 @@ def test_curated_publication_requires_admin(collection, monkeypatch, groups):
     headers = {"Remote-User": "friend", "Remote-Groups": groups}
     assert client.post(f"/curated/{curated}/publish", headers=headers).status_code == 403
     assert "data-publish=" not in client.get("/curated", headers=headers).text
+    assert "data-publish=" not in client.get(f"/playlists/saved/{curated}", headers=headers).text
     assert not sp.created
 
 

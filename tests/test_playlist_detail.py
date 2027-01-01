@@ -130,7 +130,12 @@ def test_saved_selections_and_current_rule_matches_are_viewable_before_publicati
     assert "Known title" in page.text and "unknown" in page.text
     assert "History starts when" in page.text
     assert "Open in Spotify" not in page.text
-    assert "Current rule matches" in client.get(f"/playlists/saved/{rule}").text
+    assert f'data-publish="/curated/{sid}/publish"' in page.text
+    rule_page = client.get(f"/playlists/saved/{rule}")
+    assert "Current rule matches" in rule_page.text
+    assert "data-publish=" not in rule_page.text
+    empty = smart.create(conn, "Empty", {"track_ids": []})
+    assert "data-publish=" not in client.get(f"/playlists/saved/{empty}").text
 
 
 def test_published_saved_page_uses_observed_spotify_edits_not_original_selection(
@@ -138,6 +143,7 @@ def test_published_saved_page_uses_observed_spotify_edits_not_original_selection
 ):
     sid = smart.create(conn, "Saved selection", {"track_ids": ["original"]})
     _managed(conn, "P", sid=sid)
+    conn.execute("UPDATE smart_playlists SET published_at=created_at WHERE id=?", (sid,))
     add_playlist(conn, "P", "Spotify name", ["edited", "edited"])
     conn.commit()
 
@@ -203,6 +209,7 @@ def test_draft_full_view_is_read_only_and_approval_still_saves_in_place(client, 
     before = client.get(url)
     assert before.status_code == 200
     assert "Draft · fixed selection" in before.text
+    assert "data-publish=" not in before.text
     assert "track-11" in before.text
     assert f'action="{url}/approve" data-approve' in before.text
     assert "bindPlaylistApprovals(document.querySelector('.playlist-detail'))" in before.text
@@ -300,6 +307,7 @@ def test_track_shortcuts_keep_exact_identity_and_skip_unavailable_items(client, 
 def test_playlist_shortcuts_include_exact_playlist_and_bounded_examples(client, conn):
     sid = smart.create(conn, "Saved selection", {"track_ids": ["original"]})
     _managed(conn, "P", sid=sid)
+    conn.execute("UPDATE smart_playlists SET published_at=created_at WHERE id=?", (sid,))
     add_playlist(conn, "P", "Spotify name", [f"observed-{i}" for i in range(9)])
     conn.commit()
     page = client.get(f"/playlists/saved/{sid}")

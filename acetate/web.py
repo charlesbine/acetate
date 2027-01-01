@@ -418,7 +418,7 @@ BASE = r"""<!doctype html><html lang=en><head>
   .threadbtns{display:flex;gap:.5rem;flex-shrink:0}
   .threadbtns button{font-family:var(--mono);font-size:.66rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);background:transparent;border:1px solid var(--line);border-radius:7px;padding:.4rem .7rem;cursor:pointer;transition:.15s}
   .threadbtns button:hover{color:var(--accent);border-color:var(--accent)}
-  .threadbtns button.primary{color:var(--bg);background:var(--accent);border-color:var(--accent);font-weight:700}
+  .threadbtns button.primary,.smartbtns button.primary{color:var(--bg);background:var(--accent);border-color:var(--accent);font-weight:700}
   .modal[hidden]{display:none}
   .modal{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center}
   .modalbg{position:absolute;inset:0;background:rgba(0,0,0,.6);backdrop-filter:blur(3px)}
@@ -715,7 +715,7 @@ PLAYLIST_DETAIL = r"""{% extends "base" %}{% block content %}
 <article class="playlist-detail rise">
 <a href=/playlists>← All playlists</a>
 <h1>{{ playlist.name|e }}</h1>
-<div class=playlist-type>{{ playlist.kind|e }}</div>
+<div class=playlist-type aria-live=polite>{{ playlist.kind|e }}</div>
 {% if playlist.summary %}<p class=lede>{{ playlist.summary|e }}</p>{% endif %}
 {% if playlist.description %}<p class=description>{{ playlist.description|e }}</p>{% endif %}
 <div class=smartbtns>
@@ -724,6 +724,9 @@ PLAYLIST_DETAIL = r"""{% extends "base" %}{% block content %}
   <a href="{{ playlist.ask_url|e }}" target=_blank rel=noopener>Ask about playlist ↗</a>
   {% endif %}
   {% if playlist.history_url %}<a href="{{ playlist.history_url }}">View history →</a>{% endif %}
+  {% if identity.can_admin and playlist.publish_url %}
+  <button type=button class=primary data-publish="{{ playlist.publish_url }}">{{ 'Retry publish' if playlist.retry_publish else 'Publish to Spotify' }}</button>
+  {% endif %}
   {% if playlist.manage_url %}<a href="{{ playlist.manage_url }}">Manage {{ 'selection' if playlist.curated else 'rule' }} →</a>{% endif %}
   {% if playlist.playlist_id %}<a href="https://open.spotify.com/playlist/{{ playlist.playlist_id|urlencode }}" target=_blank rel=noopener>Open in Spotify ↗</a>{% endif %}
   {% if playlist.thread_id %}<a href="/chat?thread={{ playlist.thread_id }}">Source conversation →</a>{% endif %}
@@ -748,6 +751,7 @@ PLAYLIST_DETAIL = r"""{% extends "base" %}{% block content %}
 </li>{% else %}{% if playlist.tracks_known and playlist.complete %}<p class=lede>{{ 'No tracks on this page.' if playlist.page>1 else 'This playlist has no tracks right now.' }}</p>{% endif %}{% endfor %}</ol>
 <div class=history-pages>{% if playlist.page>1 %}<a href="?page={{ playlist.page-1 }}">← Previous tracks</a>{% endif %}{% if playlist.has_more %}<a href="?page={{ playlist.page+1 }}">More tracks →</a>{% endif %}</div>
 </section></article>
+{% if identity.can_admin and playlist.publish_url %}{% include "publish_script" %}{% endif %}
 {% if playlist.save_url %}{% include "proposal_script" %}<script>bindPlaylistApprovals(document.querySelector('.playlist-detail'));</script>{% endif %}
 {% endblock %}"""
 
@@ -1059,15 +1063,24 @@ Pause a rule whenever you want to keep its current selection.</p>{% endif %}
   if(draftRoot){ bindPlaylistApprovals(draftRoot); draftRoot.addEventListener('playlist-approved',()=>{
     const count=document.querySelector('[data-draft-count]'); if(count) count.textContent=String(Math.max(0,Number(count.textContent)-1));
   }); }
+  const SMART_EX = {{ examples_json }};
+  function fillEx(k){ document.getElementById('spec').value = JSON.stringify(SMART_EX[k], null, 2);
+    const n = document.querySelector('input[name=name]'); if(!n.value) n.value = k; }
+</script>
+{% include "publish_script" %}
+{% endblock %}"""
+
+PUBLISH_SCRIPT = r"""<script>
   document.querySelectorAll('button[data-publish]').forEach(button=>button.addEventListener('click',async()=>{
     if(button.disabled) return;
-    const card=button.closest('.card'), status=card.querySelector('.playlist-type');
+    const card=button.closest('.card, .playlist-detail'), status=card.querySelector('.playlist-type');
     const focused=document.activeElement===button;
     button.disabled=true; button.textContent='publishing…'; status.textContent='Publishing fixed selection…';
     try{
       const response=await fetch(button.dataset.publish,{method:'POST'});
       if(!response.ok) throw new Error('Publish failed');
       const result=await response.json(); if(!result.url) throw new Error('Missing playlist');
+      if(card.matches('.playlist-detail')){ window.location.reload(); return; }
       const restoreFocus=focused&&document.activeElement===document.body;
       const link=document.createElement('a'); link.href=result.url; link.target='_blank';
       link.rel='noopener'; link.textContent='open ↗'; button.replaceWith(link);
@@ -1079,11 +1092,7 @@ Pause a rule whenever you want to keep its current selection.</p>{% endif %}
       if(focused&&document.activeElement===document.body) button.focus({preventScroll:true});
     }
   }));
-  const SMART_EX = {{ examples_json }};
-  function fillEx(k){ document.getElementById('spec').value = JSON.stringify(SMART_EX[k], null, 2);
-    const n = document.querySelector('input[name=name]'); if(!n.value) n.value = k; }
-</script>
-{% endblock %}"""
+</script>"""
 
 CHAT = r"""{% extends "base" %}{% from "macros" import playlist_proposal %}{% block content %}
 <div class="chathead rise">
@@ -2046,6 +2055,7 @@ env = Environment(
             "playlist_profile_row": PLAYLIST_PROFILE_ROW,
             "playlist_detail": PLAYLIST_DETAIL,
             "proposal_script": PROPOSAL_SCRIPT,
+            "publish_script": PUBLISH_SCRIPT,
             "smart": SMART,
             "chat": CHAT,
             "chat_turn": CHAT_TURN,
@@ -2288,7 +2298,10 @@ def saved_playlist_page(sid: int, page: int = 1) -> str:
         link = conn.execute(
             "SELECT playlist_id FROM managed_playlists WHERE kind='smart' AND key=?", (str(sid),)
         ).fetchone()
-        pid = link["playlist_id"] if link else None
+        curated = smart.is_curated(saved["spec"])
+        pending = curated and not saved["published_at"]
+        # A failed first write can leave an empty Spotify playlist reserved for retry.
+        pid = link["playlist_id"] if link and not pending else None
         detail = (
             playlist_activity.playlist_detail(conn, pid)
             if pid
@@ -2298,7 +2311,6 @@ def saved_playlist_page(sid: int, page: int = 1) -> str:
                 "observed_at": None,
             }
         )
-        curated = smart.is_curated(saved["spec"])
         collection = "curated" if curated else "smart"
         summary = smart.describe(saved["spec"])
         if curated and detail.get("observed_at"):
@@ -2316,6 +2328,8 @@ def saved_playlist_page(sid: int, page: int = 1) -> str:
                 else "Smart rule · paused"
             ),
             manage_url=f"/{collection}#{collection}-{sid}",
+            publish_url=f"/curated/{sid}/publish" if pending and detail["total"] else None,
+            retry_publish=pending and bool(link),
         )
         return _playlist_detail_page(conn, detail, page)
     finally:
