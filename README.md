@@ -52,7 +52,13 @@ The Fast endpoint lists double Sol's standard token rates.
 
 ### Playlists, Smart Rules, Health & Filing
 
-Browse every backed-up, authored, Smart, Curated, and Acetate-managed playlist in one searchable catalog with full tracklists and snapshot diffs. Acetate also turns your authored playlists into embedding-space **taste regions** powering:
+Browse every backed-up, authored, Smart, Curated, and Acetate-managed playlist in one searchable catalog with full tracklists and snapshot diffs.
+
+After saving a fixed selection, admins can choose **Publish to Spotify** on the saved playlist page or under **Curated Playlists**. If the upload fails, choose **Retry publish** on the saved page. Once it succeeds, **Open in Spotify** takes you to the published playlist.
+
+![Publish to Spotify next to Manage selection on a saved playlist](docs/showcase/publish-selection.png)
+
+Acetate also turns your authored playlists into embedding-space **taste regions** powering:
 
 - **Playlist Health** (`/health`) — sonic cohesion, style entropy, co-listen density, misfit detection, gap-fill suggestions, and split checks.
 - **Filing Inbox** (`/filing`) — liked songs that never landed in a playlist, paired with their top-3 best-fit playlists and one-click append + undo.
